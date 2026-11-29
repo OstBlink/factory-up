@@ -4,3 +4,5 @@ dist/
 *.log
 .vscode/*
 !.vscode/extensions.json
+ARCHITECTURE.local.md
+Lectures/
