@@ -10,6 +10,7 @@ import type { World } from './sim/World';
 import { Sound } from './Sound';
 import { BuildMenu } from './ui/BuildMenu';
 import { BuildingPanel } from './ui/BuildingPanel';
+import { RecipeBook } from './ui/RecipeBook';
 import { RecipePicker } from './ui/RecipePicker';
 import { UpgradeCards } from './ui/UpgradeCards';
 import { GoalGuide } from './ui/GoalGuide';
@@ -46,6 +47,8 @@ export class UIScene extends Phaser.Scene {
   private beltButton!: Button;
   private deleteButton!: Button;
   private menuToggle!: Button;
+  private recipeBookButton!: Button;
+  private recipeBookOpen = false;
   private pauseButton!: Button;
   private modeHint!: Phaser.GameObjects.Text;
 
@@ -71,6 +74,7 @@ export class UIScene extends Phaser.Scene {
   private buildMenu!: BuildMenu;
   private buildingPanel!: BuildingPanel;
   private recipePicker!: RecipePicker;
+  private recipeBook!: RecipeBook;
   private cards!: UpgradeCards;
 
   constructor() {
@@ -87,6 +91,7 @@ export class UIScene extends Phaser.Scene {
     this.pendingNotice = '';
     this.xpShown = 0;
     this.goalShown = 0;
+    this.recipeBookOpen = false;
 
     this.createLevelPanel();
     this.createGoalPanel();
@@ -101,6 +106,8 @@ export class UIScene extends Phaser.Scene {
       this.world.setRecipe(id, recipe);
       Sound.click();
     });
+    this.recipeBook = new RecipeBook(this);
+    this.recipeBook.container.setDepth(40);
     this.cards = new UpgradeCards(this, (id) => {
       this.world.chooseUpgrade(id);
       this.cards.hide();
@@ -133,6 +140,8 @@ export class UIScene extends Phaser.Scene {
 
     // Клавиши 1–4 выбирают карточку улучшения.
     ['ONE', 'TWO', 'THREE', 'FOUR'].forEach((key, i) => this.input.keyboard?.on(`keydown-${key}`, () => this.cards.pick(i)));
+    // J — справочник рецептов.
+    this.input.keyboard?.on('keydown-J', () => this.toggleRecipeBook());
 
     this.scale.on('resize', this.layout, this);
     this.layout();
@@ -168,6 +177,7 @@ export class UIScene extends Phaser.Scene {
 
   private createButtons(): void {
     this.menuToggle = makeButton(this, '☰  Постройки (B)', 180, 34, () => this.toggleBuildMenu());
+    this.recipeBookButton = makeButton(this, 'Рецепты (J)', 140, 40, () => this.toggleRecipeBook(), 15);
     this.buildButton = makeButton(this, 'Строить (B)', 140, 40, () => this.toggleBuildMenu(), 15);
     this.beltButton = makeButton(this, 'Конвейер (Q)', 140, 40, () => this.gameScene.setMode(this.gameScene.mode === 'belt' ? 'normal' : 'belt'), 15);
     this.deleteButton = makeButton(this, 'Удалить (E)', 140, 40, () => this.gameScene.setMode(this.gameScene.mode === 'delete' ? 'normal' : 'delete'), 15);
@@ -219,17 +229,19 @@ export class UIScene extends Phaser.Scene {
     this.phaseHint.setPosition(w - 12, 54);
     this.goalGuide.layout(w);
 
-    const barW = 3 * 140 + 2 * 10;
+    const barW = 4 * 140 + 3 * 10;
     const bx = Math.round(w / 2 - barW / 2);
     this.buildButton.container.setPosition(bx, h - 52);
     this.beltButton.container.setPosition(bx + 150, h - 52);
     this.deleteButton.container.setPosition(bx + 300, h - 52);
+    this.recipeBookButton.container.setPosition(bx + 450, h - 52);
     this.modeHint.setPosition(w / 2, h - 60);
 
     this.toast.setPosition(w / 2, h - 96);
     this.notice.setPosition(w / 2, Math.round(h * 0.3));
     this.layoutTutorial();
     this.recipePicker.layout(w, h);
+    this.recipeBook.layout(w, h);
     this.cards.layout(w, h);
   }
 
@@ -271,6 +283,7 @@ export class UIScene extends Phaser.Scene {
     // Карточки улучшений: показываем, пока мир ждёт выбора.
     if (world.upgradeChoices && !this.cards.visible) {
       this.recipePicker.hide();
+      this.recipeBook.hide();
       this.buildMenu.setOpen(false);
       this.cards.show(world);
     }
@@ -282,6 +295,12 @@ export class UIScene extends Phaser.Scene {
     this.buildMenu.update(world);
     this.buildingPanel.update(world);
     this.goalGuide.update(world);
+    this.recipeBook.update(world);
+    // Кнопка подсвечена, пока справочник открыт (его закрывают и крестиком, и Esc).
+    if (this.recipeBookOpen !== this.recipeBook.visible) {
+      this.recipeBookOpen = this.recipeBook.visible;
+      this.recipeBookButton.setActive(this.recipeBookOpen);
+    }
     this.updateTutorial();
   }
 
@@ -314,7 +333,7 @@ export class UIScene extends Phaser.Scene {
     this.beltButton.setActive(mode === 'belt');
     this.deleteButton.setActive(mode === 'delete');
     const hints: Record<Mode, string> = {
-      normal: 'Клик по зданию — информация · B — постройки · Q — конвейер · E — удалить · WASD, колесо, средняя кнопка — камера',
+      normal: 'Клик по зданию — информация · B — постройки · Q — конвейер · E — удалить · J — рецепты · WASD, колесо, средняя кнопка — камера',
       build: `Режим: строительство «${type ? BUILDINGS[type].name : ''}» · ЛКМ — поставить · R — поворот выхода · Esc — выход`,
       belt: 'Режим: конвейер (Q) · тяни ЛКМ · от здания — из оранжевого выхода, к зданию — в зелёный вход · R — поворот · Esc — выход',
       delete: 'Режим: удаление (E) · ЛКМ или протяжка удаляет · Esc — выход',
@@ -411,8 +430,24 @@ ${text}` : text;
     this.buildMenu.toggle();
   }
 
+  /** Справочник рецептов: открыть или закрыть (пока выбирается улучшение — нельзя). */
+  toggleRecipeBook(): void {
+    if (this.cards.visible) return;
+    Sound.click();
+    if (this.recipeBook.visible) {
+      this.recipeBook.hide();
+      return;
+    }
+    this.recipePicker.hide();
+    this.recipeBook.show(this.world);
+  }
+
   /** Закрывает верхнее открытое окно. Возвращает false, если закрывать было нечего. */
   closePanels(): boolean {
+    if (this.recipeBook.visible) {
+      this.recipeBook.hide();
+      return true;
+    }
     if (this.recipePicker.visible) {
       this.recipePicker.hide();
       return true;
