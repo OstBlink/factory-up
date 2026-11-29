@@ -352,6 +352,8 @@ export class GameScene extends Phaser.Scene {
     this.buildType = mode === 'build' ? type : null;
     if (mode === 'build' && type === 'drill') this.drillAutoDir = true;
     this.drag = null;
+    // Пока игрок строит или тянет ленту, стрелки входов и выходов «качаются» — их легко заметить.
+    this.view.setPortHighlight(mode === 'build' || mode === 'belt');
     this.events.emit('mode', this.mode, this.buildType);
   }
 
@@ -652,7 +654,7 @@ export class GameScene extends Phaser.Scene {
     c.add(this.add.rectangle(0, 0, size * CELL, size * CELL).setOrigin(0, 0));
     if (isMachineType(type)) {
       c.add(this.add.image(center, center, `bld_${type}`));
-      c.add(createPortArrows(this, 0, 0, size, dir, type !== 'drill', DEPTH.ghost));
+      c.add(createPortArrows(this, 0, 0, size, dir, type !== 'drill', DEPTH.ghost).map((p) => p.img));
     } else {
       const img = this.add.image(center, center, type);
       if (type !== 'bridge') img.setAngle(dir * 90);

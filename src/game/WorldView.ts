@@ -4,7 +4,8 @@
 
 import Phaser from 'phaser';
 import {
-  BASE_SIZE, BASE_X, BASE_Y, BUILDINGS, CELL, COLORS, DEPOSITS, DEPOSIT_SIZE, ITEMS, MAP_H, OBSTACLES, TUTORIAL_DEPOSIT,
+  BASE_SIZE, BASE_X, BASE_Y, BUILDINGS, CELL, COLORS, DEPOSITS, DEPOSIT_SIZE, ITEMS, MAP_H, OBSTACLES,
+  PORT_ARROW_BOB_PERIOD, PORT_ARROW_BOB_PX, TUTORIAL_DEPOSIT,
 } from './balance';
 import { BELT_FRAMES, cellHash, mixColor } from './BootScene';
 import { beltShape } from './sim/Belts';
@@ -35,6 +36,14 @@ export const DEPTH = {
 /** Префикс текстуры ленты по её форме (кадры анимации: belt0..7, beltL0..7, beltR0..7). */
 export const BELT_TEXTURE = { straight: 'belt', left: 'beltL', right: 'beltR' } as const;
 
+/** Стрелка порта: картинка, её место на краю здания и направление потока (куда «качаться»). */
+export interface PortArrow {
+  img: Phaser.GameObjects.Image;
+  baseX: number;
+  baseY: number;
+  flow: Dir;
+}
+
 /** Картинки одной постройки на карте. */
 interface EntityView {
   objects: Phaser.GameObjects.GameObject[];
@@ -42,6 +51,7 @@ interface EntityView {
   body: Phaser.GameObjects.Image;
   dir: Dir;
   // Только у производственных зданий:
+  ports?: PortArrow[];
   bar?: Phaser.GameObjects.Rectangle;
   barWidth?: number;
   icon?: Phaser.GameObjects.Image;
@@ -72,6 +82,11 @@ export class WorldView {
 
   private tutorialMarks: (Phaser.GameObjects.Image | Phaser.GameObjects.Rectangle | Phaser.GameObjects.Text)[] = [];
   private tutorialShown = -1;
+
+  /** Стрелки портов «качаются», пока игрок строит или тянет конвейер, — входы и выходы видно сразу. */
+  private portsHighlighted = false;
+  /** Стрелки сейчас сдвинуты с места — после выключения подсветки их нужно вернуть. */
+  private portsMoved = false;
 
   constructor(private scene: Phaser.Scene, private world: World) {
     this.createStatic();
@@ -214,7 +229,8 @@ export class WorldView {
 
     const body = s.add.image(c.x, c.y, `bld_${m.type}`).setDepth(DEPTH.machines);
     objects.push(body);
-    objects.push(...createPortArrows(s, m.x, m.y, m.size, m.dir, m.type !== 'drill', DEPTH.machineUi));
+    const ports = createPortArrows(s, m.x, m.y, m.size, m.dir, m.type !== 'drill', DEPTH.machineUi);
+    objects.push(...ports.map((p) => p.img));
 
     const label = s.add.text(c.x, m.y * CELL + 15, BUILDINGS[m.type].name, textStyle(m.size > 3 ? 13 : 11, COLORS.text, true))
       .setOrigin(0.5, 0.5).setDepth(DEPTH.machineUi);
@@ -234,7 +250,7 @@ export class WorldView {
     bar.scaleX = 0;
     objects.push(barBg, bar);
 
-    return { objects, body, dir: m.dir, bar, barWidth, icon, question, shownIcon: '' };
+    return { objects, body, dir: m.dir, ports, bar, barWidth, icon, question, shownIcon: '' };
   }
 
   // ---------------------------------------------------------------------------
@@ -249,6 +265,26 @@ export class WorldView {
     this.updateMachines(time);
     this.updateItems(alpha);
     this.updateTutorialMarks(time);
+    this.updatePortArrows(time);
+  }
+
+  /** Включает «покачивание» стрелок портов (режимы постройки и конвейера). */
+  setPortHighlight(on: boolean): void {
+    this.portsHighlighted = on;
+  }
+
+  /** Стрелки портов плавно ходят по направлению потока: выход — наружу, входы — внутрь здания. */
+  private updatePortArrows(time: number): void {
+    if (!this.portsHighlighted && !this.portsMoved) return;
+    const on = this.portsHighlighted;
+    const wave = 0.5 - 0.5 * Math.cos((time / PORT_ARROW_BOB_PERIOD) * Math.PI * 2);
+    const shift = on ? PORT_ARROW_BOB_PX * wave : 0;
+    for (const view of this.views.values()) {
+      for (const p of view.ports ?? []) {
+        p.img.setPosition(p.baseX + DX[p.flow] * shift, p.baseY + DY[p.flow] * shift).setScale(on ? 1.25 : 1);
+      }
+    }
+    this.portsMoved = on;
   }
 
   /** Анимация шевронов: кадр зависит от времени и скорости лент. */
@@ -404,8 +440,8 @@ export class WorldView {
  */
 export function createPortArrows(
   scene: Phaser.Scene, x: number, y: number, size: number, dir: Dir, withInputs: boolean, depth: number,
-): Phaser.GameObjects.Image[] {
-  const arrows: Phaser.GameObjects.Image[] = [];
+): PortArrow[] {
+  const arrows: PortArrow[] = [];
   for (const side of [0, 1, 2, 3] as Dir[]) {
     const isOut = side === dir;
     if (!isOut && !withInputs) continue;
@@ -413,10 +449,11 @@ export function createPortArrows(
     // Стрелка стоит на краю здания посередине стороны.
     const ax = (p.x + 0.5 + DX[side] * 0.5) * CELL - DX[side] * 6;
     const ay = (p.y + 0.5 + DY[side] * 0.5) * CELL - DY[side] * 6;
+    const flow = isOut ? side : opposite(side);
     const img = scene.add.image(ax, ay, isOut ? 'port_out' : 'port_in')
-      .setAngle((isOut ? side : opposite(side)) * 90)
+      .setAngle(flow * 90)
       .setDepth(depth);
-    arrows.push(img);
+    arrows.push({ img, baseX: ax, baseY: ay, flow });
   }
   return arrows;
 }
