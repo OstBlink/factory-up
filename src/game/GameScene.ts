@@ -9,10 +9,11 @@ import {
 import { checkMap } from './sim/MapCheck';
 import { clearSave, loadGame, saveGame } from './sim/Save';
 import type { CameraState } from './sim/Save';
-import { canLayBelt, planBeltRoute } from './sim/BeltRoute';
+import { canLayBelt, planBeltRoute, snapToPort } from './sim/BeltRoute';
 import type { PathCell } from './sim/BeltRoute';
+import { outputTarget } from './sim/Buildings';
 import { isMachineType, opposite, turnLeft, turnRight } from './sim/types';
-import type { BuildingType, Dir } from './sim/types';
+import type { BuildingType, Dir, Machine } from './sim/types';
 import { TERRAIN_ROCK, TERRAIN_WATER, World } from './sim/World';
 import { Sound } from './Sound';
 import type { UIScene } from './UIScene';
@@ -36,6 +37,14 @@ interface Drag {
   screenY: number;
   camX: number;
   camY: number;
+  /** Для конвейера: протяжка началась у выхода здания — направление ленты в первой клетке. */
+  startDir: Dir | null;
+}
+
+/** Путь протяжки ленты и здание, к порту которого «прилип» её конец (если прилип). */
+interface BeltPlan {
+  cells: PathCell[];
+  target: Machine | null;
 }
 
 export class GameScene extends Phaser.Scene {
@@ -128,6 +137,7 @@ export class GameScene extends Phaser.Scene {
 
     if (this.world.tutorial === 0 && !this.savedCamera) this.time.delayedCall(700, () => this.showTutorialTarget());
     if (this.world.tutorial === 2) this.scheduleTutorialEnd();
+
   }
 
   // ---------------------------------------------------------------------------
@@ -363,7 +373,7 @@ export class GameScene extends Phaser.Scene {
     if (pointer.middleButtonDown()) {
       this.drag = {
         kind: 'pan', startX: 0, startY: 0, lastX: 0, lastY: 0,
-        screenX: pointer.x, screenY: pointer.y, camX: this.camX, camY: this.camY,
+        screenX: pointer.x, screenY: pointer.y, camX: this.camX, camY: this.camY, startDir: null,
       };
       return;
     }
@@ -377,11 +387,16 @@ export class GameScene extends Phaser.Scene {
       case 'build':
         this.placeSelected();
         break;
-      case 'belt':
-        this.drag = { kind: 'belt', startX: cell.x, startY: cell.y, lastX: cell.x, lastY: cell.y, screenX: 0, screenY: 0, camX: 0, camY: 0 };
+      case 'belt': {
+        // Протяжка, начатая на здании, начинается у его выхода (оранжевая стрелка).
+        const start = snapToPort(this.world, cell.x, cell.y, 'start');
+        const sx = start ? start.x : cell.x;
+        const sy = start ? start.y : cell.y;
+        this.drag = { kind: 'belt', startX: sx, startY: sy, lastX: sx, lastY: sy, screenX: 0, screenY: 0, camX: 0, camY: 0, startDir: start?.dir ?? null };
         break;
+      }
       case 'delete':
-        this.drag = { kind: 'delete', startX: cell.x, startY: cell.y, lastX: cell.x, lastY: cell.y, screenX: 0, screenY: 0, camX: 0, camY: 0 };
+        this.drag = { kind: 'delete', startX: cell.x, startY: cell.y, lastX: cell.x, lastY: cell.y, screenX: 0, screenY: 0, camX: 0, camY: 0, startDir: null };
         this.deleteAt(cell.x, cell.y, true);
         break;
       case 'normal': {
@@ -397,7 +412,7 @@ export class GameScene extends Phaser.Scene {
   private onPointerUp(pointer: Phaser.Input.Pointer): void {
     if (this.drag?.kind === 'belt') {
       const end = this.pointerCell(pointer);
-      this.placeBeltPath(this.drag.startX, this.drag.startY, end.x, end.y);
+      this.placeBeltPath(this.beltPlan(end.x, end.y).cells);
     }
     this.drag = null;
   }
@@ -476,18 +491,45 @@ export class GameScene extends Phaser.Scene {
    * Путь протяжки от (sx, sy) до (ex, ey): Г-образный или в обход препятствий (см. sim/BeltRoute.ts).
    * Поиск обхода не самый дешёвый, поэтому результат запоминается, пока не сдвинется курсор или мир.
    */
-  private currentRoute(sx: number, sy: number, ex: number, ey: number): PathCell[] {
-    const key = `${sx},${sy},${ex},${ey},${this.rotation},${this.world.version}`;
+  private currentRoute(sx: number, sy: number, ex: number, ey: number, fallbackDir: Dir): PathCell[] {
+    const key = `${sx},${sy},${ex},${ey},${fallbackDir},${this.world.version}`;
     if (key !== this.routeKey) {
       this.routeKey = key;
-      this.route = planBeltRoute(this.world, sx, sy, ex, ey, this.rotation);
+      this.route = planBeltRoute(this.world, sx, sy, ex, ey, fallbackDir);
     }
     return this.route;
   }
 
+  /**
+   * Лента до клетки под курсором (hx, hy). Концы «прилипают» к портам зданий:
+   * без протяжки и в начале — к выходу, в конце протяжки — к ближайшему входу.
+   */
+  private beltPlan(hx: number, hy: number): BeltPlan {
+    const machineAt = (x: number, y: number): Machine | null => {
+      const c = this.world.cellAt(x, y);
+      return c !== null && c !== 'base' && c.kind === 'machine' ? c : null;
+    };
+    if (this.drag?.kind !== 'belt') {
+      const start = snapToPort(this.world, hx, hy, 'start');
+      return { cells: [start ?? { x: hx, y: hy, dir: this.rotation }], target: start ? machineAt(hx, hy) : null };
+    }
+    const { startX: sx, startY: sy, startDir } = this.drag;
+    const hovered = machineAt(hx, hy);
+    if (hovered && startDir !== null) {
+      // Курсор ещё над зданием, от выхода которого начата протяжка: это клик — одна клетка у выхода.
+      const out = outputTarget(hovered);
+      if (out.x === sx && out.y === sy) return { cells: [{ x: sx, y: sy, dir: startDir }], target: hovered };
+    }
+    const end = snapToPort(this.world, hx, hy, 'end', sx, sy);
+    const path = this.currentRoute(sx, sy, end ? end.x : hx, end ? end.y : hy, startDir ?? this.rotation);
+    if (!end) return { cells: path, target: null };
+    // Последняя клетка смотрит прямо во вход (копия — запомненный путь не трогаем).
+    const last = { ...path[path.length - 1], dir: end.dir };
+    return { cells: [...path.slice(0, -1), last], target: hovered };
+  }
+
   /** Ставит ленту по пути протяжки (или одну клетку при простом клике). */
-  private placeBeltPath(sx: number, sy: number, ex: number, ey: number): void {
-    const path = this.currentRoute(sx, sy, ex, ey);
+  private placeBeltPath(path: PathCell[]): void {
     let placed = 0;
     let firstError = '';
     for (const c of path) {
@@ -552,9 +594,14 @@ export class GameScene extends Phaser.Scene {
     }
 
     if (this.mode === 'belt') {
-      const path = this.drag?.kind === 'belt'
-        ? this.currentRoute(this.drag.startX, this.drag.startY, this.hoverX, this.hoverY)
-        : [{ x: this.hoverX, y: this.hoverY, dir: this.rotation }];
+      const plan = this.beltPlan(this.hoverX, this.hoverY);
+      const path = plan.cells;
+      // Лента «прилипла» к зданию — обводим его, чтобы было видно, к чему она подключится.
+      if (plan.target) {
+        const t = plan.target;
+        this.hoverRect.setPosition(t.x * CELL, t.y * CELL).setSize(t.size * CELL, t.size * CELL)
+          .setStrokeStyle(2, COLORS.accent, 0.9).setVisible(true);
+      }
       path.forEach((c, i) => {
         if (i >= this.beltGhosts.length) {
           this.beltGhosts.push(this.add.image(0, 0, 'belt0').setDepth(DEPTH.ghost).setAlpha(0.7));

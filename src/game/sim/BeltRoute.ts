@@ -2,7 +2,8 @@
 // второй вариант Г или обход по свободным клеткам с наименьшим числом поворотов.
 
 import { BELT_ROUTE_TURN_COST, MAP_H, MAP_W } from '../balance';
-import { DX, DY } from './types';
+import { outputTarget, portCell } from './Buildings';
+import { DX, DY, opposite } from './types';
 import type { Dir } from './types';
 import type { World } from './World';
 
@@ -46,6 +47,37 @@ export function canLayBelt(world: World, x: number, y: number): boolean {
   const cell = world.cellAt(x, y);
   if (cell !== null && cell !== 'base' && cell.kind === 'belt') return true;
   return world.checkPlace('belt', x, y).ok;
+}
+
+/**
+ * «Прилипание» конца ленты к порту здания, если курсор над зданием.
+ * Возвращает клетку снаружи порта и направление ленты в ней, или null, если курсор не над зданием.
+ *  start — лента начинается у здания: клетка перед оранжевым выходом, лента смотрит от здания;
+ *  end   — лента приходит в здание: клетка перед ближайшим зелёным входом, лента смотрит в здание.
+ * При равном расстоянии выбирается вход, который ближе к началу протяжки (fromX, fromY).
+ */
+export function snapToPort(
+  world: World, x: number, y: number, role: 'start' | 'end', fromX = x, fromY = y,
+): PathCell | null {
+  const m = world.cellAt(x, y);
+  if (m === null || m === 'base' || m.kind !== 'machine') return null;
+  if (role === 'start') return { ...outputTarget(m), dir: m.dir };
+  if (m.type === 'drill') return null; // у бура нет входов
+
+  let best: PathCell | null = null;
+  let bestScore = Infinity;
+  for (const side of [0, 1, 2, 3] as Dir[]) {
+    if (side === m.dir) continue; // передняя сторона — выход
+    const p = portCell(m, side);
+    const outside = { x: p.x + DX[side], y: p.y + DY[side] };
+    // Главное — близость к курсору; расстояние до начала протяжки только разбивает ничьи.
+    const score = 1000 * (Math.abs(p.x - x) + Math.abs(p.y - y)) + Math.abs(outside.x - fromX) + Math.abs(outside.y - fromY);
+    if (score < bestScore) {
+      bestScore = score;
+      best = { ...outside, dir: opposite(side) };
+    }
+  }
+  return best;
 }
 
 /**
