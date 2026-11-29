@@ -11,6 +11,7 @@ import { Sound } from './Sound';
 import { track } from './Telemetry';
 import { BuildMenu } from './ui/BuildMenu';
 import { BuildingPanel } from './ui/BuildingPanel';
+import { DebugPanel } from './ui/DebugPanel';
 import { RecipeBook } from './ui/RecipeBook';
 import { RecipePicker } from './ui/RecipePicker';
 import { UpgradeCards } from './ui/UpgradeCards';
@@ -76,6 +77,7 @@ export class UIScene extends Phaser.Scene {
   private buildingPanel!: BuildingPanel;
   private recipePicker!: RecipePicker;
   private recipeBook!: RecipeBook;
+  private debugPanel!: DebugPanel;
   private cards!: UpgradeCards;
 
   constructor() {
@@ -109,6 +111,8 @@ export class UIScene extends Phaser.Scene {
     });
     this.recipeBook = new RecipeBook(this);
     this.recipeBook.container.setDepth(40);
+    this.debugPanel = new DebugPanel(this);
+    this.debugPanel.container.setDepth(80);
     this.cards = new UpgradeCards(this, (id) => {
       const w = this.world;
       track('upgrade_selected', { upgrade_id: id, level: w.level, phase: w.phase, play_time_sec: Math.round(w.playTime) });
@@ -143,8 +147,10 @@ export class UIScene extends Phaser.Scene {
 
     // Клавиши 1–4 выбирают карточку улучшения.
     ['ONE', 'TWO', 'THREE', 'FOUR'].forEach((key, i) => this.input.keyboard?.on(`keydown-${key}`, () => this.cards.pick(i)));
-    // J — справочник рецептов.
+    // J — справочник рецептов, F1 — отладочная панель (F1 перехватываем, чтобы браузер не открыл справку).
     this.input.keyboard?.on('keydown-J', () => this.toggleRecipeBook());
+    this.input.keyboard?.addCapture('F1');
+    this.input.keyboard?.on('keydown-F1', () => this.debugPanel.toggle());
 
     this.scale.on('resize', this.layout, this);
     this.layout();
@@ -245,6 +251,7 @@ export class UIScene extends Phaser.Scene {
     this.layoutTutorial();
     this.recipePicker.layout(w, h);
     this.recipeBook.layout(w, h);
+    this.debugPanel.layout(h);
     this.cards.layout(w, h);
   }
 
@@ -263,7 +270,7 @@ export class UIScene extends Phaser.Scene {
   // Покадровое обновление
   // ---------------------------------------------------------------------------
 
-  update(): void {
+  update(_time: number, delta: number): void {
     const world = this.world;
 
     // Уровень и плавное заполнение полосы опыта.
@@ -304,6 +311,7 @@ export class UIScene extends Phaser.Scene {
       this.recipeBookOpen = this.recipeBook.visible;
       this.recipeBookButton.setActive(this.recipeBookOpen);
     }
+    this.debugPanel.update(delta, this.gameScene, world);
     this.updateTutorial();
   }
 

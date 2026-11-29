@@ -44,6 +44,8 @@ export const PAUSE_BLUR_STRENGTH = 2;
 export const PORT_ARROW_BOB_PX = 4;
 /** Период покачивания стрелок портов, мс. */
 export const PORT_ARROW_BOB_PERIOD = 700;
+/** Как часто обновляется отладочная панель (F1), мс. */
+export const DEBUG_PANEL_INTERVAL = 1000;
 
 // ---------------------------------------------------------------------------
 // Палитра (тёмная тема)
