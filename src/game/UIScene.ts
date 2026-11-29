@@ -8,6 +8,7 @@ import { xpToNext } from './sim/Progression';
 import type { BuildingType, GameEvent, Machine } from './sim/types';
 import type { World } from './sim/World';
 import { Sound } from './Sound';
+import { track } from './Telemetry';
 import { BuildMenu } from './ui/BuildMenu';
 import { BuildingPanel } from './ui/BuildingPanel';
 import { RecipeBook } from './ui/RecipeBook';
@@ -109,6 +110,8 @@ export class UIScene extends Phaser.Scene {
     this.recipeBook = new RecipeBook(this);
     this.recipeBook.container.setDepth(40);
     this.cards = new UpgradeCards(this, (id) => {
+      const w = this.world;
+      track('upgrade_selected', { upgrade_id: id, level: w.level, phase: w.phase, play_time_sec: Math.round(w.playTime) });
       this.world.chooseUpgrade(id);
       this.cards.hide();
       Sound.click();
@@ -440,6 +443,7 @@ ${text}` : text;
     }
     this.recipePicker.hide();
     this.recipeBook.show(this.world);
+    track('recipe_book_opened', { level: this.world.level });
   }
 
   /** Закрывает верхнее открытое окно. Возвращает false, если закрывать было нечего. */

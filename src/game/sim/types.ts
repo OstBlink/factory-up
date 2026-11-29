@@ -142,7 +142,7 @@ export interface Goal {
 /** События мира для сцен: всплывающие числа, эффекты, уведомления. */
 export type GameEvent =
   | { type: 'xp'; amount: number }
-  | { type: 'goalDone'; item: ItemId; bonus: number }
+  | { type: 'goalDone'; item: ItemId; amount: number; bonus: number }
   | { type: 'levelUp'; level: number }
   | { type: 'unlock'; types: BuildingType[] }
   | { type: 'tutorial'; step: number }

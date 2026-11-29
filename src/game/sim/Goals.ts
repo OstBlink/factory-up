@@ -74,7 +74,7 @@ export function countDelivery(world: World, item: ItemId): void {
 
   // Задание выполнено: бонус опыта и сразу новое задание.
   const bonus = GOAL_BONUS_MULT * goal.amount * itemXp(item);
-  world.events.push({ type: 'goalDone', item, bonus: bonus * xpMultiplier(world) });
+  world.events.push({ type: 'goalDone', item, amount: goal.amount, bonus: bonus * xpMultiplier(world) });
   addXp(world, bonus);
   world.goal = nextGoal(world);
 }

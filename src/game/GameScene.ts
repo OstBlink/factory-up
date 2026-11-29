@@ -4,7 +4,7 @@
 import Phaser from 'phaser';
 import {
   AUTOSAVE_INTERVAL, BASE_SIZE, BASE_X, BASE_Y, BUILDINGS, CAMERA_EDGE_MARGIN, CAMERA_MAX_ZOOM, CAMERA_PAN_SPEED, CAMERA_ZOOM_STEP,
-  CELL, COLORS, DEPOSITS, DEPOSIT_SIZE, MAP_H, MAP_W, TICKS_PER_SECOND, TUTORIAL_DEPOSIT, TUTORIAL_LAST_HINT_TIME,
+  CELL, COLORS, DEPOSITS, DEPOSIT_SIZE, ITEMS, MAP_H, MAP_W, TICKS_PER_SECOND, TUTORIAL_DEPOSIT, TUTORIAL_LAST_HINT_TIME,
 } from './balance';
 import { checkMap } from './sim/MapCheck';
 import { clearSave, loadGame, saveGame } from './sim/Save';
@@ -13,9 +13,10 @@ import { canLayBelt, planBeltRoute, snapToPort } from './sim/BeltRoute';
 import type { PathCell } from './sim/BeltRoute';
 import { outputTarget } from './sim/Buildings';
 import { isMachineType, opposite, turnLeft, turnRight } from './sim/types';
-import type { BuildingType, Dir, Machine } from './sim/types';
+import type { BuildingType, Dir, GameEvent, Machine } from './sim/types';
 import { TERRAIN_ROCK, TERRAIN_WATER, World } from './sim/World';
 import { Sound } from './Sound';
+import { track } from './Telemetry';
 import type { UIScene } from './UIScene';
 import { formatNumber } from './ui/widgets';
 import { BELT_TEXTURE, DEPTH, WorldView, createPortArrows } from './WorldView';
@@ -138,6 +139,7 @@ export class GameScene extends Phaser.Scene {
     if (this.world.tutorial === 0 && !this.savedCamera) this.time.delayedCall(700, () => this.showTutorialTarget());
     if (this.world.tutorial === 2) this.scheduleTutorialEnd();
 
+    track('game_start', { mode: loaded ? 'continue' : 'new', level: this.world.level, phase: this.world.phase });
   }
 
   // ---------------------------------------------------------------------------
@@ -177,6 +179,7 @@ export class GameScene extends Phaser.Scene {
       if (ev.type === 'levelUp' || ev.type === 'phase') Sound.levelUp();
       if (ev.type === 'unlock') this.time.delayedCall(300, () => Sound.unlock());
       if (ev.type === 'tutorial' && ev.step === 2) this.scheduleTutorialEnd();
+      this.trackSimEvent(ev);
       this.events.emit('sim', ev);
     }
     this.world.events.length = 0;
@@ -187,6 +190,18 @@ export class GameScene extends Phaser.Scene {
       this.view.popText(`+${formatNumber(this.xpPopup)}`);
       this.xpPopup = 0;
       this.xpPopupTimer = 0;
+    }
+  }
+
+  /** Важные события мира — в телеметрию (состояние снимается сразу, в том же кадре). */
+  private trackSimEvent(ev: GameEvent): void {
+    const w = this.world;
+    const play_time_sec = Math.round(w.playTime);
+    if (ev.type === 'levelUp') track('level_up', { level: ev.level, play_time_sec });
+    if (ev.type === 'phase') track('phase_changed', { phase: ev.phase, level: w.level, play_time_sec });
+    if (ev.type === 'tutorial') track('tutorial_step', { step: ev.step, play_time_sec });
+    if (ev.type === 'goalDone') {
+      track('goal_completed', { item: ev.item, tier: ITEMS[ev.item].tier, amount: ev.amount, level: w.level, play_time_sec });
     }
   }
 
@@ -482,6 +497,9 @@ export class GameScene extends Phaser.Scene {
       return;
     }
     Sound.place();
+    if (isMachineType(this.buildType)) {
+      track('building_placed', { building: this.buildType, level: this.world.level, play_time_sec: Math.round(this.world.playTime) });
+    }
     // Здание с выбираемым рецептом: сразу открываем окно выбора.
     const placed = this.world.cellAt(origin.x, origin.y);
     if (placed !== null && placed !== 'base' && placed.kind === 'machine' && BUILDINGS[placed.type].recipeMode === 'select') {
@@ -692,6 +710,7 @@ export class GameScene extends Phaser.Scene {
 
   /** Из окна паузы: «Рестарт» — стереть сохранение и начать новую игру с нуля. */
   restartGame(): void {
+    track('restart', { level: this.world.level, phase: this.world.phase, play_time_sec: Math.round(this.world.playTime) });
     clearSave();
     this.scene.stop('PauseScene');
     this.scene.stop('UIScene');

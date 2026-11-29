@@ -6,6 +6,7 @@ import { CELL, COLORS, ITEMS } from './balance';
 import { clearSave, hasSave } from './sim/Save';
 import type { ItemId } from './sim/types';
 import { Sound } from './Sound';
+import { startSession } from './Telemetry';
 import { makeButton, makePanel, textStyle } from './ui/widgets';
 
 export const GAME_TITLE = 'Factory UP!';
@@ -27,6 +28,7 @@ export class MenuScene extends Phaser.Scene {
   }
 
   create(): void {
+    startSession(hasSave()); // срабатывает один раз за загрузку страницы
     this.cameras.main.setBackgroundColor(COLORS.mapBg);
     this.build();
     this.scale.on('resize', this.build, this);
