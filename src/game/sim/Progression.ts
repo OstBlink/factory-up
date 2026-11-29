@@ -57,16 +57,23 @@ export function phaseSpeedMultiplier(world: World): number {
   return world.phase >= 2 ? PHASE2_SPEED_MULT : 1;
 }
 
+/** Условие перехода: пора ли начинать фазу 2. Меняется требование — меняется только эта функция. */
+export function shouldEnterPhase2(world: World): boolean {
+  return world.phase === 1 && world.level >= PHASE2_LEVEL;
+}
+
+/** Сам переход в фазу 2 — один раз. Скорость дальше берётся из phaseSpeedMultiplier. */
+export function enterPhase2(world: World): void {
+  world.phase = 2;
+  world.events.push({ type: 'phase', phase: 2 });
+}
+
 /**
- * Переход в фазу 2 при достижении уровня PHASE2_LEVEL. Сообщает сценам событием 'phase'.
- * Вызывается из тика мира, поэтому срабатывает сразу после выбора карточки улучшения
- * (пока карточки на экране, мир на паузе) — надпись не накладывается на карточки.
+ * Проверка фазы в каждом тике. Вызывается из тика мира, поэтому срабатывает сразу после выбора
+ * карточки улучшения (пока карточки на экране, мир на паузе) — надпись не накладывается на карточки.
  */
 export function checkPhase(world: World): void {
-  if (world.phase === 1 && world.level >= PHASE2_LEVEL) {
-    world.phase = 2;
-    world.events.push({ type: 'phase', phase: 2 });
-  }
+  if (shouldEnterPhase2(world)) enterPhase2(world);
 }
 
 // ---------------------------------------------------------------------------
