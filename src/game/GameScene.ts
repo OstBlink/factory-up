@@ -294,6 +294,16 @@ export class GameScene extends Phaser.Scene {
     return { x: this.camX + (sx - cam.width / 2) / this.zoom, y: this.camY + (sy - cam.height / 2) / this.zoom };
   }
 
+  /** Клетка карты на экране: левый верхний угол и размер в пикселях (для подсказок в HUD). */
+  cellToScreen(x: number, y: number): { x: number; y: number; size: number } {
+    const cam = this.cameras.main;
+    return {
+      x: (x * CELL - this.camX) * this.zoom + cam.width / 2,
+      y: (y * CELL - this.camY) * this.zoom + cam.height / 2,
+      size: CELL * this.zoom,
+    };
+  }
+
   getCameraState(): CameraState {
     return { x: this.camX, y: this.camY, zoom: this.zoom };
   }
@@ -390,7 +400,8 @@ export class GameScene extends Phaser.Scene {
     this.events.emit('mode', this.mode, this.buildType);
   }
 
-  private rotate(): void {
+  /** R или кнопка «Поворот»: повернуть следующую постройку (в обычном режиме — ленту под курсором). */
+  rotate(): void {
     if (this.mode === 'build' || this.mode === 'belt') {
       this.rotation = turnRight(this.rotation);
       this.drillAutoDir = false;

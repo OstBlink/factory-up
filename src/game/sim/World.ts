@@ -7,6 +7,8 @@ import {
 import { advanceLane, forEachItemIn, placeItems } from './Belts';
 import { getRecipe, outputTarget, updateMachine } from './Buildings';
 import { countDelivery, firstGoal } from './Goals';
+import { updateJams } from './Jams';
+import type { JamState } from './Jams';
 import { updateBridge, updateMerger, updateSplitter } from './Logistics';
 import {
   applyUpgrade, beltCapacity, beltSpeed, checkPhase, isUnlocked, rollUpgradeChoices,
@@ -47,6 +49,8 @@ export class World {
 
   /** События для сцен (сцена забирает и очищает). */
   events: GameEvent[] = [];
+  /** Простой лент, упёршихся в здания (id ленты → состояние), см. Jams.ts. Не сохраняется. */
+  readonly jams = new Map<number, JamState>();
   /** Растёт при любой постройке/удалении — так сцена узнаёт, что пора обновить картинку. */
   version = 0;
 
@@ -151,6 +155,8 @@ export class World {
       }
     }
 
+    updateJams(this);
+
     for (const e of this.order) {
       if (e.kind !== 'machine') placeItems(e);
     }
@@ -186,7 +192,8 @@ export class World {
         const cell = this.cellAt(cx, cy);
         if (cell === 'base') return { ok: false, reason: 'Здесь база' };
         if (cell !== null) return { ok: false, reason: 'Место занято' };
-        if (type !== 'drill' && def.size > 1 && this.depositAt(cx, cy) >= 0) {
+        // На месторождении можно ставить только бур: ни здания, ни ленты, ни логистику.
+        if (type !== 'drill' && this.depositAt(cx, cy) >= 0) {
           return { ok: false, reason: 'Здесь месторождение — только для бура' };
         }
       }

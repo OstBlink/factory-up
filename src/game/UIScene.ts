@@ -16,6 +16,7 @@ import { RecipeBook } from './ui/RecipeBook';
 import { RecipePicker } from './ui/RecipePicker';
 import { UpgradeCards } from './ui/UpgradeCards';
 import { GoalGuide } from './ui/GoalGuide';
+import { JamWarning } from './ui/JamWarning';
 import { formatNumber, makeAttentionRing, makeButton, makePanel, pulseRing, stopRing, textStyle } from './ui/widgets';
 import type { Button } from './ui/widgets';
 
@@ -48,6 +49,8 @@ export class UIScene extends Phaser.Scene {
   private buildButton!: Button;
   private beltButton!: Button;
   private deleteButton!: Button;
+  /** Поворот следующей постройки — виден только в режиме стройки и конвейера. */
+  private rotateButton!: Button;
   private menuToggle!: Button;
   private recipeBookButton!: Button;
   private recipeBookOpen = false;
@@ -64,6 +67,7 @@ export class UIScene extends Phaser.Scene {
   private tutorialRing!: Phaser.GameObjects.Rectangle;
   private tutorialShown = -1;
   private goalGuide!: GoalGuide;
+  private jamWarning!: JamWarning;
 
   // Верх справа: фаза и таймер игрового времени
   private timerPanel!: Phaser.GameObjects.Container;
@@ -102,6 +106,7 @@ export class UIScene extends Phaser.Scene {
     this.createTimer();
     this.createMessages();
     this.goalGuide = new GoalGuide(this);
+    this.jamWarning = new JamWarning(this);
 
     this.buildMenu = new BuildMenu(this, (type) => this.pickBuilding(type));
     this.buildingPanel = new BuildingPanel(this, (id) => this.openRecipePicker(id));
@@ -190,6 +195,7 @@ export class UIScene extends Phaser.Scene {
     this.buildButton = makeButton(this, 'Строить (B)', 140, 40, () => this.toggleBuildMenu(), 15);
     this.beltButton = makeButton(this, 'Конвейер (Q)', 140, 40, () => this.gameScene.setMode(this.gameScene.mode === 'belt' ? 'normal' : 'belt'), 15);
     this.deleteButton = makeButton(this, 'Удалить (E)', 140, 40, () => this.gameScene.setMode(this.gameScene.mode === 'delete' ? 'normal' : 'delete'), 15);
+    this.rotateButton = makeButton(this, '↻ Поворот (R)', 140, 40, () => this.gameScene.rotate(), 15);
     this.pauseButton = makeButton(this, 'Пауза (P)', 120, 34, () => this.gameScene.openPause(), 13);
     this.modeHint = this.add.text(0, 0, '', textStyle(13, COLORS.textDim)).setOrigin(0.5, 1);
     this.modeHint.setStroke('#0f1115', 4);
@@ -244,6 +250,7 @@ export class UIScene extends Phaser.Scene {
     this.beltButton.container.setPosition(bx + 150, h - 52);
     this.deleteButton.container.setPosition(bx + 300, h - 52);
     this.recipeBookButton.container.setPosition(bx + 450, h - 52);
+    this.rotateButton.container.setPosition(bx + barW + 20, h - 52);
     this.modeHint.setPosition(w / 2, h - 60);
 
     this.toast.setPosition(w / 2, h - 96);
@@ -312,6 +319,7 @@ export class UIScene extends Phaser.Scene {
       this.recipeBookButton.setActive(this.recipeBookOpen);
     }
     this.debugPanel.update(delta, this.gameScene, world);
+    this.jamWarning.update(world, (x, y) => this.gameScene.cellToScreen(x, y));
     this.updateTutorial();
   }
 
@@ -343,6 +351,7 @@ export class UIScene extends Phaser.Scene {
     this.buildButton.setActive(mode === 'build');
     this.beltButton.setActive(mode === 'belt');
     this.deleteButton.setActive(mode === 'delete');
+    this.rotateButton.container.setVisible(mode === 'build' || mode === 'belt');
     const hints: Record<Mode, string> = {
       normal: 'Клик по зданию — информация · B — постройки · Q — конвейер · E — удалить · J — рецепты · WASD, колесо, средняя кнопка — камера',
       build: `Режим: строительство «${type ? BUILDINGS[type].name : ''}» · ЛКМ — поставить · R — поворот выхода · Esc — выход`,
