@@ -137,12 +137,14 @@ export interface Goal {
   item: ItemId;
   amount: number;
   delivered: number;
+  /** world.playTime в момент выдачи задания — для метрики «сколько времени ушло на задание». */
+  startedAt: number;
 }
 
 /** События мира для сцен: всплывающие числа, эффекты, уведомления. */
 export type GameEvent =
   | { type: 'xp'; amount: number }
-  | { type: 'goalDone'; item: ItemId; amount: number; bonus: number }
+  | { type: 'goalDone'; item: ItemId; amount: number; bonus: number; sec: number }
   | { type: 'levelUp'; level: number }
   | { type: 'unlock'; types: BuildingType[] }
   | { type: 'tutorial'; step: number }

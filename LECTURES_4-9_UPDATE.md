@@ -103,17 +103,17 @@
 
 | Событие | Когда | Параметры |
 |---|---|---|
-| `session_start` | открыта игра или игрок вернулся после долгого перерыва | `has_save`, `reason` (`open` / `return`) |
+| `session_start` | открыта игра или игрок вернулся после долгого перерыва | `has_save`, `reason` (`open` / `return`), `session_number` (1 — первый визит) |
 | `game_start` | началась попытка | `mode` (`new` / `continue`), `level`, `phase` |
 | `tutorial_step` | пройден шаг обучения | `step`, `play_time_sec` |
 | `building_placed` | поставлено производственное здание | `building`, `level`, `play_time_sec` |
 | `level_up` | новый уровень | `level`, `play_time_sec` |
 | `upgrade_selected` | выбрана карточка | `upgrade_id`, `level`, `phase`, `play_time_sec` |
-| `goal_completed` | выполнено задание базы | `item`, `tier`, `amount`, `level`, `play_time_sec` |
+| `goal_completed` | выполнено задание базы | `item`, `tier`, `amount`, `goal_sec` (сколько ушло на задание), `level`, `play_time_sec` |
 | `phase_changed` | началась фаза 2 | `phase`, `level`, `play_time_sec` |
 | `recipe_book_opened` | открыт справочник | `level` |
 | `restart` | рестарт из окна паузы | `level`, `phase`, `play_time_sec` |
-| `session_hidden` | вкладку скрыли, свернули или закрывают | `session_sec` |
+| `session_hidden` | вкладку скрыли, свернули или закрывают | `session_sec`; во время игры ещё `play_time_sec`, `level`, `phase`, `tutorial`, `goal_item`, `goal_delivered`, `goal_amount`, `goal_sec` |
 | `session_resumed` | вернулись быстрее чем за 30 минут | `away_sec` |
 | `session_end` | вернулись позже чем через 30 минут | `session_sec`, `reason: timeout` |
 
@@ -128,7 +128,11 @@
 - **доходят ли до фазы 2 и когда** — `phase_changed` и его `play_time_sec`;
 - **какие улучшения выбирают** — распределение `upgrade_id`;
 - **сколько длится сессия** — `session_hidden` и `session_sec`;
-- **нужен ли справочник** — доля сессий с `recipe_book_opened`.
+- **нужен ли справочник** — доля сессий с `recipe_book_opened`;
+- **сколько человек начали игру** — число разных `player_id` с `game_start` (`mode: new`);
+- **на какой минуте и на каком этапе выходят** — `play_time_sec`, `level`, `phase`, `tutorial` в последнем `session_hidden` сессии;
+- **на каком задании проводят больше всего времени** — `goal_sec` в `goal_completed` и, для брошенного задания, в `session_hidden`;
+- **возвращаются ли после первого выхода** — есть ли у `player_id` `session_start` с `session_number` ≥ 2.
 
 **Как подключить аналитику.** Допиши функцию `send(record)` в `Telemetry.ts` — это единственное место отправки. Для событий `session_hidden` и `session_end` лучше использовать `navigator.sendBeacon`: он успевает отправить данные, даже когда вкладку закрывают. Если меняешь правила баланса, увеличь `GAME_VERSION`, чтобы данные разных версий не смешивались.
 

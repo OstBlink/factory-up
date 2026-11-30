@@ -66,7 +66,8 @@ export function loadGame(): { world: World; camera: CameraState | null } | null 
     world.upgrades = data.upgrades ?? {};
     world.pendingLevelUps = data.pendingLevelUps ?? 0;
     world.upgradeChoices = data.upgradeChoices ?? null;
-    world.goal = data.goal;
+    // В старых сохранениях нет startedAt: отсчёт времени на задание начинаем с момента загрузки.
+    world.goal = { ...data.goal, startedAt: data.goal.startedAt ?? data.playTime ?? 0 };
     world.tutorial = data.tutorial ?? 0;
     world.playTime = data.playTime ?? 0;
     world.phase = data.phase ?? 1;

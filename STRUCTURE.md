@@ -426,10 +426,12 @@ src/
 - **`track(event, params)`** — записывает событие: время от начала сессии, `session_id`, псевдонимный `player_id`, версия и параметры.
 - **`SESSION_TIMEOUT_SEC`** — сколько вкладка может быть скрыта (30 минут), чтобы возвращение считалось той же сессией.
 - **`startSession(hasSave)`** — `session_start` один раз за загрузку страницы (вызывает `MenuScene`) и подписка на `visibilitychange`.
+- **`setGameContext(provider)`** — `GameScene` передаёт функцию, которая снимает состояние игры (время, уровень, фаза, текущее задание и сколько оно длится); оно добавляется в `session_hidden`. `null` — игра закрыта.
+- **`nextSessionNumber()`** — счётчик сессий игрока в `localStorage` (ключ `factory-session-count`), приходит в `session_start` как `session_number`.
 - **`onVisibilityChange()`** — вкладку скрыли: `session_hidden` (последний надёжный сигнал, приходит и перед закрытием). Вернули раньше таймаута: `session_resumed`. Позже: `session_end` для старой сессии (длительность — до момента скрытия), новый `session_id` и `session_start` с `reason: return`.
 - **`secondsBetween(from, to)`** — разница двух моментов в целых секундах.
 - **`recentEvents()`** — последние 50 событий.
-- **`send(record)`** — единственное место, куда потом подключается сервис аналитики.
+- **`send(record)`** — единственное место отправки: события из `METRIKA_GOALS` уходят в Яндекс Метрику (`ym(METRIKA_ID, 'reachGoal', событие, параметры)`); код счётчика — в `index.html`.
 - **`getPlayerId()`** — случайный идентификатор в `localStorage`, без личных данных.
 
 ### `Sound.ts` — звуки через Web Audio

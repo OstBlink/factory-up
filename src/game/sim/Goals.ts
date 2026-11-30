@@ -10,7 +10,7 @@ import type { Goal, ItemId } from './types';
 import type { World } from './World';
 
 export function firstGoal(): Goal {
-  return { item: FIRST_GOAL.item, amount: FIRST_GOAL.amount, delivered: 0 };
+  return { item: FIRST_GOAL.item, amount: FIRST_GOAL.amount, delivered: 0, startedAt: 0 };
 }
 
 /**
@@ -60,7 +60,7 @@ export function nextGoal(world: World): Goal {
 
   const item = candidates[Math.floor(Math.random() * candidates.length)];
   const t = ITEMS[item].tier;
-  return { item, amount: goalAmount(t, world.level), delivered: 0 };
+  return { item, amount: goalAmount(t, world.level), delivered: 0, startedAt: world.playTime };
 }
 
 /** Учёт доставки предмета на базу: опыт за предмет и прогресс задания. */
@@ -74,7 +74,8 @@ export function countDelivery(world: World, item: ItemId): void {
 
   // Задание выполнено: бонус опыта и сразу новое задание.
   const bonus = GOAL_BONUS_MULT * goal.amount * itemXp(item);
-  world.events.push({ type: 'goalDone', item, amount: goal.amount, bonus: bonus * xpMultiplier(world) });
+  const sec = Math.round(world.playTime - goal.startedAt);
+  world.events.push({ type: 'goalDone', item, amount: goal.amount, bonus: bonus * xpMultiplier(world), sec });
   addXp(world, bonus);
   world.goal = nextGoal(world);
 }

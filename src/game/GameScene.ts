@@ -16,7 +16,8 @@ import { isMachineType, opposite, turnLeft, turnRight } from './sim/types';
 import type { BuildingType, Dir, GameEvent, Machine } from './sim/types';
 import { TERRAIN_ROCK, TERRAIN_WATER, World } from './sim/World';
 import { Sound } from './Sound';
-import { track } from './Telemetry';
+import { setGameContext, track } from './Telemetry';
+import type { TelemetryParams } from './Telemetry';
 import type { UIScene } from './UIScene';
 import { formatNumber } from './ui/widgets';
 import { BELT_TEXTURE, DEPTH, WorldView, createPortArrows } from './WorldView';
@@ -140,6 +141,23 @@ export class GameScene extends Phaser.Scene {
     if (this.world.tutorial === 2) this.scheduleTutorialEnd();
 
     track('game_start', { mode: loaded ? 'continue' : 'new', level: this.world.level, phase: this.world.phase });
+    setGameContext(() => this.telemetryContext());
+    this.events.once('shutdown', () => setGameContext(null));
+  }
+
+  /** Состояние игры для session_hidden: на какой минуте, на каком этапе и на каком задании ушёл игрок. */
+  private telemetryContext(): TelemetryParams {
+    const w = this.world;
+    return {
+      play_time_sec: Math.round(w.playTime),
+      level: w.level,
+      phase: w.phase,
+      tutorial: w.tutorial,
+      goal_item: w.goal.item,
+      goal_delivered: w.goal.delivered,
+      goal_amount: w.goal.amount,
+      goal_sec: Math.round(w.playTime - w.goal.startedAt),
+    };
   }
 
   // ---------------------------------------------------------------------------
@@ -201,7 +219,7 @@ export class GameScene extends Phaser.Scene {
     if (ev.type === 'phase') track('phase_changed', { phase: ev.phase, level: w.level, play_time_sec });
     if (ev.type === 'tutorial') track('tutorial_step', { step: ev.step, play_time_sec });
     if (ev.type === 'goalDone') {
-      track('goal_completed', { item: ev.item, tier: ITEMS[ev.item].tier, amount: ev.amount, level: w.level, play_time_sec });
+      track('goal_completed', { item: ev.item, tier: ITEMS[ev.item].tier, amount: ev.amount, goal_sec: ev.sec, level: w.level, play_time_sec });
     }
   }
 
