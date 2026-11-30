@@ -51,7 +51,10 @@ const METRIKA_ID = 114791789;
  * События, которые уходят в Метрику как цели (reachGoal). Цель с таким же идентификатором
  * должна быть заведена в настройках счётчика. Новую цель — сначала в Метрике, потом сюда.
  */
-const METRIKA_GOALS: ReadonlySet<string> = new Set(['game_start', 'session_hidden', 'goal_completed', 'session_start']);
+const METRIKA_GOALS: ReadonlySet<string> = new Set([
+  'session_start', 'game_start', 'tutorial_step', 'building_placed', 'level_up', 'upgrade_selected', 'goal_completed',
+  'phase_changed', 'recipe_book_opened', 'restart', 'session_hidden', 'session_resumed', 'session_end',
+]);
 
 declare global {
   interface Window {
@@ -108,6 +111,22 @@ export function startSession(hasSave: boolean): void {
   started = true;
   track('session_start', { has_save: hasSave, reason: 'open', session_number: nextSessionNumber() });
   document.addEventListener('visibilitychange', onVisibilityChange);
+  void sendPlayerHash();
+}
+
+/**
+ * Идентификатор игрока для Метрики: SHA-256 от player_id (сам player_id не отправляется).
+ * Один и тот же игрок на этом устройстве всегда даёт один и тот же хеш.
+ */
+async function sendPlayerHash(): Promise<void> {
+  try {
+    const digest = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(getPlayerId()));
+    const hash = [...new Uint8Array(digest)].map((b) => b.toString(16).padStart(2, '0')).join('');
+    window.ym?.(METRIKA_ID, 'setUserID', hash);
+    window.ym?.(METRIKA_ID, 'userParams', { UserID: hash });
+  } catch {
+    // crypto.subtle есть только на https и localhost — без него идентификатор не отправляем.
+  }
 }
 
 /** Вкладку скрыли или вернули (см. «Граница сессии» в начале файла). */

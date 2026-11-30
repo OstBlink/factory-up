@@ -426,6 +426,7 @@ src/
 - **`track(event, params)`** — записывает событие: время от начала сессии, `session_id`, псевдонимный `player_id`, версия и параметры.
 - **`SESSION_TIMEOUT_SEC`** — сколько вкладка может быть скрыта (30 минут), чтобы возвращение считалось той же сессией.
 - **`startSession(hasSave)`** — `session_start` один раз за загрузку страницы (вызывает `MenuScene`) и подписка на `visibilitychange`.
+- **`sendPlayerHash()`** — передаёт в Метрику идентификатор игрока (`setUserID` и `userParams.UserID`): SHA-256 от `player_id`, сам `player_id` не уходит.
 - **`setGameContext(provider)`** — `GameScene` передаёт функцию, которая снимает состояние игры (время, уровень, фаза, текущее задание и сколько оно длится); оно добавляется в `session_hidden`. `null` — игра закрыта.
 - **`nextSessionNumber()`** — счётчик сессий игрока в `localStorage` (ключ `factory-session-count`), приходит в `session_start` как `session_number`.
 - **`onVisibilityChange()`** — вкладку скрыли: `session_hidden` (последний надёжный сигнал, приходит и перед закрытием). Вернули раньше таймаута: `session_resumed`. Позже: `session_end` для старой сессии (длительность — до момента скрытия), новый `session_id` и `session_start` с `reason: return`.
