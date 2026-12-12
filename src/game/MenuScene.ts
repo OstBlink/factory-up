@@ -11,6 +11,16 @@ import { makeButton, makePanel, textStyle } from './ui/widgets';
 
 export const GAME_TITLE = 'Factory UP!';
 
+const CONTROLS_HELP = 'WASD / стрелки — камера · колесо — зум · B — постройки · Q — конвейер\n'
+  + 'E — удалить · R — поворот · Esc / ПКМ — выход из режима · P — пауза';
+const TOUCH_WARNING = 'Игра рассчитана на компьютер с мышью и клавиатурой.\n'
+  + 'На телефоне и планшете камеру не подвинуть — откройте игру на компьютере.';
+
+/** Устройство только с сенсорным экраном (нет мыши или тачпада). */
+function isTouchOnly(): boolean {
+  return window.matchMedia('(pointer: coarse)').matches && !window.matchMedia('(any-pointer: fine)').matches;
+}
+
 /** Ряд фоновой ленты с бегущими предметами. */
 interface BgRow {
   y: number;
@@ -97,9 +107,10 @@ export class MenuScene extends Phaser.Scene {
     fresh.container.setPosition(cx - 120, y);
     this.ui.push(fresh.container);
 
-    const help = this.add.text(cx, cy + 115,
-      'WASD / стрелки — камера · колесо — зум · B — постройки · Q — конвейер\nE — удалить · R — поворот · Esc / ПКМ — выход из режима · P — пауза',
-      { ...textStyle(13, COLORS.textDim), align: 'center', wordWrap: { width: panelW - 32 } }).setOrigin(0.5);
+    // На сенсорном экране вместо подсказки по клавишам честно говорим, что игра рассчитана на мышь и клавиатуру.
+    const touchOnly = isTouchOnly();
+    const help = this.add.text(cx, cy + 115, touchOnly ? TOUCH_WARNING : CONTROLS_HELP,
+      { ...textStyle(13, touchOnly ? COLORS.accentText : COLORS.textDim, touchOnly), align: 'center', wordWrap: { width: panelW - 32 } }).setOrigin(0.5);
     this.ui.push(help);
   }
 
