@@ -146,6 +146,7 @@ export type GameEvent =
   | { type: 'xp'; amount: number }
   | { type: 'goalDone'; item: ItemId; amount: number; bonus: number; sec: number }
   | { type: 'levelUp'; level: number }
+  | { type: 'autoUpgrade'; id: string }
   | { type: 'unlock'; types: BuildingType[] }
   | { type: 'tutorial'; step: number }
   | { type: 'phase'; phase: number };

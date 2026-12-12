@@ -1,11 +1,12 @@
 // Пауза: игра и HUD приостановлены (не обновляются, но видны), фон размыт, поверх — окно
-// с кнопками «Продолжить», «Звук», «Рестарт» (с подтверждением) и «Выйти в меню».
+// с кнопками «Продолжить», «Звук», «Автоулучшения», «Рестарт» (с подтверждением) и «Выйти в меню».
 
 import Phaser from 'phaser';
 import { COLORS, PAUSE_BLUR_STRENGTH } from './balance';
 import type { GameScene } from './GameScene';
+import { AUTO_UPGRADE_HINT, isAutoUpgradeOn, setAutoUpgradeOn } from './Settings';
 import { isSoundOn, Sound, toggleSound } from './Sound';
-import { makeButton, makePanel, textStyle } from './ui/widgets';
+import { addTooltip, makeButton, makePanel, textStyle } from './ui/widgets';
 
 const WIDTH = 300;
 const BUTTON_H = 42;
@@ -74,9 +75,11 @@ export class PauseScene extends Phaser.Scene {
   }
 
   private buildMain(w: number, h: number): void {
-    const buttons: [string, () => void][] = [
+    // [надпись, действие, подсказка при наведении]
+    const buttons: [string, () => void, string?][] = [
       ['Продолжить (Esc)', () => this.resumeGame()],
       [soundLabel(), () => this.toggleSoundButton()],
+      [autoUpgradeLabel(), () => this.toggleAutoUpgrade(), AUTO_UPGRADE_HINT],
       ['Рестарт', () => this.showConfirm(true)],
       ['Выйти в меню', () => this.gameScene.exitToMenu()],
     ];
@@ -88,8 +91,9 @@ export class PauseScene extends Phaser.Scene {
     const title = this.add.text(w / 2, y + 36, 'Пауза', textStyle(28, COLORS.accentText, true)).setOrigin(0.5);
     this.objects.push(panel, title);
 
-    buttons.forEach(([label, onClick], i) => {
+    buttons.forEach(([label, onClick, tooltip], i) => {
       const b = makeButton(this, label, WIDTH - 40, BUTTON_H, onClick, 16);
+      if (tooltip) addTooltip(this, b, tooltip);
       b.container.setPosition(x + 20, y + 76 + i * (BUTTON_H + 10));
       if (i === 0) b.setActive(true);
       this.objects.push(b.container);
@@ -122,6 +126,15 @@ export class PauseScene extends Phaser.Scene {
     this.build();
   }
 
+  /** Автоулучшения: настройка запоминается; при включении накопленные выборы делаются сразу. */
+  private toggleAutoUpgrade(): void {
+    const on = !isAutoUpgradeOn();
+    setAutoUpgradeOn(on);
+    this.gameScene.world.setAutoUpgrade(on);
+    Sound.click();
+    this.build();
+  }
+
   /** Снять паузу: убрать размытие, продолжить игру и HUD, закрыть окно. */
   private resumeGame(): void {
     this.removeBlur();
@@ -133,4 +146,8 @@ export class PauseScene extends Phaser.Scene {
 
 function soundLabel(): string {
   return isSoundOn() ? 'Звук: вкл' : 'Звук: выкл';
+}
+
+function autoUpgradeLabel(): string {
+  return isAutoUpgradeOn() ? 'Автоулучшения: вкл' : 'Автоулучшения: выкл';
 }

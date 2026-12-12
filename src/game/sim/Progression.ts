@@ -1,7 +1,7 @@
 // Прогрессия: опыт за предметы, кривая уровней, открытие зданий по уровню и карточки улучшений.
 
 import {
-  BELT_CAPACITY, BELT_SPEED, BUILDINGS, BUILD_MENU_ORDER, ITEMS, TIER_XP, UPGRADE_BELT_CAPACITY_STEP,
+  AUTO_UPGRADE_MAX_LEAD, BELT_CAPACITY, BELT_SPEED, BUILDINGS, BUILD_MENU_ORDER, ITEMS, TIER_XP, UPGRADE_BELT_CAPACITY_STEP,
   UPGRADE_BELT_SPEED_STEP, UPGRADE_CHOICES, UPGRADE_OUTPUT_STEP, UPGRADE_SPEED_STEP, UPGRADE_WEIGHTS,
   PHASE2_LEVEL, PHASE2_SPEED_MULT, UPGRADE_XP_STEP, XP_BASE, XP_GROWTH,
 } from '../balance';
@@ -34,7 +34,7 @@ export function addXp(world: World, baseAmount: number): void {
   world.xp += amount;
   world.events.push({ type: 'xp', amount });
 
-  // За одно начисление можно получить несколько уровней — карточки покажутся по очереди.
+  // За одно начисление можно получить несколько уровней — выборы копятся (кнопка «Улучшения» в HUD).
   while (world.xp >= xpToNext(world.level)) {
     world.xp -= xpToNext(world.level);
     world.level += 1;
@@ -43,7 +43,9 @@ export function addXp(world: World, baseAmount: number): void {
     const opened = unlockedAtLevel(world.level);
     if (opened.length > 0) world.events.push({ type: 'unlock', types: opened });
   }
-  if (world.pendingLevelUps > 0 && world.upgradeChoices === null) {
+  if (world.autoUpgrade) {
+    autoUpgradeAll(world);
+  } else if (world.pendingLevelUps > 0 && world.upgradeChoices === null) {
     world.upgradeChoices = rollUpgradeChoices(world);
   }
 }
@@ -135,18 +137,24 @@ function availableUpgrades(world: World): { id: string; weight: number }[] {
   return list;
 }
 
+/** Индекс случайного элемента с учётом весов. */
+function weightedIndex(pool: { weight: number }[]): number {
+  const total = pool.reduce((sum, u) => sum + u.weight, 0);
+  let r = Math.random() * total;
+  let index = 0;
+  while (index < pool.length - 1 && r >= pool[index].weight) {
+    r -= pool[index].weight;
+    index++;
+  }
+  return index;
+}
+
 /** Случайные уникальные карточки с учётом весов. */
 export function rollUpgradeChoices(world: World): string[] {
   const pool = availableUpgrades(world);
   const result: string[] = [];
   while (result.length < UPGRADE_CHOICES && pool.length > 0) {
-    const total = pool.reduce((sum, u) => sum + u.weight, 0);
-    let r = Math.random() * total;
-    let index = 0;
-    while (index < pool.length - 1 && r >= pool[index].weight) {
-      r -= pool[index].weight;
-      index++;
-    }
+    const index = weightedIndex(pool);
     result.push(pool[index].id);
     pool.splice(index, 1);
   }
@@ -155,6 +163,28 @@ export function rollUpgradeChoices(world: World): string[] {
 
 export function applyUpgrade(world: World, id: string): void {
   world.upgrades[id] = stacks(world, id) + 1;
+}
+
+/**
+ * Улучшение для автоматического выбора: случайное с учётом весов, но без «убегания» вперёд —
+ * улучшение, взятое на AUTO_UPGRADE_MAX_LEAD раз больше самого отстающего, ждёт, пока остальные догонят.
+ */
+export function pickAutoUpgrade(world: World): string {
+  const pool = availableUpgrades(world);
+  const least = Math.min(...pool.map((u) => stacks(world, u.id)));
+  const allowed = pool.filter((u) => stacks(world, u.id) - least < AUTO_UPGRADE_MAX_LEAD);
+  return allowed[weightedIndex(allowed)].id;
+}
+
+/** Автоулучшения: все накопленные выборы делаются сами, игрок видит только уведомления. */
+export function autoUpgradeAll(world: World): void {
+  while (world.pendingLevelUps > 0) {
+    const id = pickAutoUpgrade(world);
+    applyUpgrade(world, id);
+    world.pendingLevelUps -= 1;
+    world.events.push({ type: 'autoUpgrade', id });
+  }
+  world.upgradeChoices = null;
 }
 
 /** Текст карточки: название, эффект и «текущее → новое». */

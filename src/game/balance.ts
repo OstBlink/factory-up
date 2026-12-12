@@ -311,6 +311,11 @@ export const UPGRADE_OUTPUT_STEP = 1; // +1 предмет за цикл
 export const UPGRADE_BELT_SPEED_STEP = 0.15; // +15% к скорости лент
 export const UPGRADE_BELT_CAPACITY_STEP = 1; // +1 предмет на клетку ленты
 export const UPGRADE_XP_STEP = 0.1; // +10% ко всему опыту
+/**
+ * Автоулучшения: улучшение, взятое на столько раз больше самого отстающего, блокируется,
+ * пока остальные его не догонят (иначе случайный выбор мог бы раз за разом качать одно и то же).
+ */
+export const AUTO_UPGRADE_MAX_LEAD = 3;
 /** Веса выпадения карточек. */
 export const UPGRADE_WEIGHTS = {
   speed: 3,

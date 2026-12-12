@@ -11,7 +11,7 @@ import { updateJams } from './Jams';
 import type { JamState } from './Jams';
 import { updateBridge, updateMerger, updateSplitter } from './Logistics';
 import {
-  applyUpgrade, beltCapacity, beltSpeed, checkPhase, isUnlocked, rollUpgradeChoices,
+  applyUpgrade, autoUpgradeAll, beltCapacity, beltSpeed, checkPhase, isUnlocked, rollUpgradeChoices,
 } from './Progression';
 import { DX, DY, isMachineType, opposite, turnLeft, turnRight } from './types';
 import type {
@@ -29,9 +29,13 @@ export class World {
   xp = 0;
   /** Сколько раз взято каждое улучшение. */
   upgrades: Record<string, number> = {};
-  /** Сколько выборов улучшений ещё не сделано (пока > 0, симуляция на паузе). */
+  /** Сколько выборов улучшений ещё не сделано (игрок делает их, когда захочет, кнопкой «Улучшения»). */
   pendingLevelUps = 0;
   upgradeChoices: string[] | null = null;
+  /** Открыто окно выбора улучшений — пока оно открыто, симуляция на паузе. Не сохраняется. */
+  upgradeMenuOpen = false;
+  /** Улучшения выбираются сами (настройка игрока, её задаёт интерфейс). Не сохраняется. */
+  autoUpgrade = false;
   goal: Goal = firstGoal();
   /** Шаг обучения: 0 — поставь бур, 1 — протяни ленту, 2 — финальная подсказка, 3 — пройдено. */
   tutorial = 0;
@@ -113,7 +117,7 @@ export class World {
   }
 
   isPaused(): boolean {
-    return this.pendingLevelUps > 0;
+    return this.upgradeMenuOpen;
   }
 
   // ---------------------------------------------------------------------------
@@ -285,6 +289,12 @@ export class World {
     applyUpgrade(this, upgradeId);
     this.pendingLevelUps = Math.max(0, this.pendingLevelUps - 1);
     this.upgradeChoices = this.pendingLevelUps > 0 ? rollUpgradeChoices(this) : null;
+  }
+
+  /** Включить или выключить автоулучшения. При включении накопленные выборы делаются сразу. */
+  setAutoUpgrade(on: boolean): void {
+    this.autoUpgrade = on;
+    if (on) autoUpgradeAll(this);
   }
 
   // ---------------------------------------------------------------------------

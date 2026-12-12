@@ -4,9 +4,10 @@
 import Phaser from 'phaser';
 import { BUILDINGS, COLORS, ITEMS, PHASE2_LEVEL, PHASE2_SPEED_MULT } from './balance';
 import type { GameScene, Mode } from './GameScene';
-import { xpToNext } from './sim/Progression';
+import { describeUpgrade, xpToNext } from './sim/Progression';
 import type { BuildingType, GameEvent, Machine } from './sim/types';
 import type { World } from './sim/World';
+import { isAutoUpgradeOn, setAutoUpgradeOn } from './Settings';
 import { Sound } from './Sound';
 import { track } from './Telemetry';
 import { BuildMenu } from './ui/BuildMenu';
@@ -17,7 +18,7 @@ import { RecipePicker } from './ui/RecipePicker';
 import { UpgradeCards } from './ui/UpgradeCards';
 import { GoalGuide } from './ui/GoalGuide';
 import { JamWarning } from './ui/JamWarning';
-import { formatNumber, makeAttentionRing, makeButton, makePanel, pulseRing, stopRing, textStyle } from './ui/widgets';
+import { addTooltip, formatNumber, makeAttentionRing, makeButton, makePanel, pulseRing, stopRing, textStyle } from './ui/widgets';
 import type { Button } from './ui/widgets';
 
 /** Тексты обучения по шагам (шаг хранится в мире и сохраняется). */
@@ -51,6 +52,10 @@ export class UIScene extends Phaser.Scene {
   private deleteButton!: Button;
   /** Поворот следующей постройки — виден только в режиме стройки и конвейера. */
   private rotateButton!: Button;
+  /** Накопленные выборы улучшений — видна, только пока они есть. */
+  private upgradeButton!: Button;
+  /** Сколько выборов показано на кнопке «Улучшения» (перерисовываем только при изменении). */
+  private upgradesShown = -1;
   private menuToggle!: Button;
   private recipeBookButton!: Button;
   private recipeBookOpen = false;
@@ -74,7 +79,7 @@ export class UIScene extends Phaser.Scene {
   private timerText!: Phaser.GameObjects.Text;
   /** Подсказка под таймером, как попасть в фазу 2 (видна только в фазе 1). */
   private phaseHint!: Phaser.GameObjects.Text;
-  /** Уведомление об открытии ждёт, пока игрок выберет улучшение. */
+  /** Уведомления этого кадра (уровень, открытия, автоулучшения) — показываются одной надписью. */
   private pendingNotice = '';
 
   private buildMenu!: BuildMenu;
@@ -99,6 +104,9 @@ export class UIScene extends Phaser.Scene {
     this.xpShown = 0;
     this.goalShown = 0;
     this.recipeBookOpen = false;
+    this.upgradesShown = -1;
+    this.world.upgradeMenuOpen = false;
+    this.world.setAutoUpgrade(isAutoUpgradeOn());
 
     this.createLevelPanel();
     this.createGoalPanel();
@@ -120,14 +128,17 @@ export class UIScene extends Phaser.Scene {
     this.debugPanel.container.setDepth(80);
     this.cards = new UpgradeCards(this, (id) => {
       const w = this.world;
-      track('upgrade_selected', { upgrade_id: id, level: w.level, phase: w.phase, play_time_sec: Math.round(w.playTime) });
+      track('upgrade_selected', { upgrade_id: id, level: w.level, phase: w.phase, play_time_sec: Math.round(w.playTime), auto: false });
       this.world.chooseUpgrade(id);
-      this.cards.hide();
       Sound.click();
-      if (this.pendingNotice && !this.world.upgradeChoices) {
-        this.showNotice(this.pendingNotice);
-        this.pendingNotice = '';
-      }
+      // Остались ещё выборы — сразу следующий набор карточек, иначе окно закрывается.
+      if (this.world.upgradeChoices) this.cards.show(this.world);
+      else this.closeUpgrades();
+    }, () => {
+      // «Включить автоулучшения» из окна выбора: оставшиеся выборы сделаются сами, окно закроется (updateUpgrades).
+      setAutoUpgradeOn(true);
+      this.world.setAutoUpgrade(true);
+      Sound.click();
     });
     this.cards.container.setDepth(50);
     this.notice.setDepth(60);
@@ -154,6 +165,8 @@ export class UIScene extends Phaser.Scene {
     ['ONE', 'TWO', 'THREE', 'FOUR'].forEach((key, i) => this.input.keyboard?.on(`keydown-${key}`, () => this.cards.pick(i)));
     // J — справочник рецептов, F1 — отладочная панель (F1 перехватываем, чтобы браузер не открыл справку).
     this.input.keyboard?.on('keydown-J', () => this.toggleRecipeBook());
+    // U — окно выбора улучшений.
+    this.input.keyboard?.on('keydown-U', () => (this.cards.visible ? this.closeUpgrades() : this.openUpgrades()));
     this.input.keyboard?.addCapture('F1');
     this.input.keyboard?.on('keydown-F1', () => this.debugPanel.toggle());
 
@@ -197,6 +210,18 @@ export class UIScene extends Phaser.Scene {
     this.deleteButton = makeButton(this, 'Удалить (E)', 140, 40, () => this.gameScene.setMode(this.gameScene.mode === 'delete' ? 'normal' : 'delete'), 15);
     this.rotateButton = makeButton(this, '↻ Поворот (R)', 140, 40, () => this.gameScene.rotate(), 15);
     this.pauseButton = makeButton(this, 'Пауза (P)', 120, 34, () => this.gameScene.openPause(), 13);
+    this.upgradeButton = makeButton(this, '', 170, 34, () => this.openUpgrades(), 13);
+    this.upgradeButton.setActive(true);
+    this.upgradeButton.container.setVisible(false);
+
+    addTooltip(this, this.menuToggle, 'Меню построек: здания и логистика, открытые на текущем уровне');
+    addTooltip(this, this.buildButton, 'Выбрать здание и поставить его на карту (B или Tab)');
+    addTooltip(this, this.beltButton, 'Режим конвейера: зажми ЛКМ и тяни ленту от выхода здания к входу');
+    addTooltip(this, this.deleteButton, 'Режим удаления: ЛКМ или протяжка удаляет постройки');
+    addTooltip(this, this.recipeBookButton, 'Справочник: что из чего делается и в каком здании');
+    addTooltip(this, this.rotateButton, 'Повернуть выход следующей постройки по часовой стрелке');
+    addTooltip(this, this.pauseButton, 'Пауза: звук, автоулучшения, рестарт и выход в меню');
+    addTooltip(this, this.upgradeButton, 'Выбрать улучшения за новые уровни (U). Автоулучшения включаются в меню паузы');
     this.modeHint = this.add.text(0, 0, '', textStyle(13, COLORS.textDim)).setOrigin(0.5, 1);
     this.modeHint.setStroke('#0f1115', 4);
   }
@@ -237,6 +262,7 @@ export class UIScene extends Phaser.Scene {
     this.levelPanel.setPosition(12, 12);
     this.goalPanel.setPosition(Math.round(w / 2 - 180), 12);
     this.menuToggle.container.setPosition(12, 88);
+    this.upgradeButton.container.setPosition(200, 88);
     this.buildMenu.layout(12, 130);
     this.buildingPanel.layout(w);
     this.pauseButton.container.setPosition(w - 132, 12);
@@ -297,13 +323,7 @@ export class UIScene extends Phaser.Scene {
     this.goalShown = goalFrac < this.goalShown ? goalFrac : this.goalShown + (goalFrac - this.goalShown) * 0.2;
     this.goalBar.scaleX = this.goalShown;
 
-    // Карточки улучшений: показываем, пока мир ждёт выбора.
-    if (world.upgradeChoices && !this.cards.visible) {
-      this.recipePicker.hide();
-      this.recipeBook.hide();
-      this.buildMenu.setOpen(false);
-      this.cards.show(world);
-    }
+    this.updateUpgrades(world);
 
     // Фаза и игровое время (на паузе не идёт — время считает сама симуляция).
     this.timerText.setText(`Фаза ${world.phase} · ${formatTime(world.playTime)}`);
@@ -381,19 +401,60 @@ export class UIScene extends Phaser.Scene {
   private onSimEvent(ev: GameEvent): void {
     if (ev.type === 'unlock') {
       const names = ev.types.map((t) => BUILDINGS[t].name).join(', ');
-      const text = `Открыто: ${names}!  Смотри меню построек (B)`;
-      this.pendingNotice = this.pendingNotice ? `${this.pendingNotice}
-${text}` : text;
+      this.addNotice(`Открыто: ${names}!  Смотри меню построек (B)`);
       this.tweens.add({ targets: this.menuToggle.container, scale: 1.1, duration: 200, yoyo: true, repeat: 5 });
     }
     if (ev.type === 'levelUp') {
       this.tweens.add({ targets: this.levelPanel, scale: 1.08, duration: 160, yoyo: true, ease: 'Quad.easeOut' });
+      this.addNotice(this.world.autoUpgrade ? `Уровень ${ev.level}!` : `Уровень ${ev.level}! Выбери улучшение — кнопка «Улучшения» или U`);
     }
+    if (ev.type === 'autoUpgrade') this.addNotice(`Автоулучшение: ${describeUpgrade(this.world, ev.id).title}`);
     if (ev.type === 'phase') this.showPhase(ev.phase);
     if (ev.type === 'goalDone') {
       this.tweens.add({ targets: this.goalPanel, scale: 1.05, duration: 160, yoyo: true, ease: 'Quad.easeOut' });
       this.goalShown = 0;
     }
+  }
+
+  /** Добавить строку к уведомлению; всё, что пришло за кадр, покажется одной надписью (см. updateUpgrades). */
+  private addNotice(text: string): void {
+    this.pendingNotice = this.pendingNotice ? `${this.pendingNotice}\n${text}` : text;
+  }
+
+  /** Кнопка «Улучшения» и уведомления о новых уровнях. */
+  private updateUpgrades(world: World): void {
+    const pending = world.upgradeChoices ? world.pendingLevelUps : 0;
+    if (pending !== this.upgradesShown) {
+      if (pending > this.upgradesShown && this.upgradesShown >= 0) {
+        this.tweens.add({ targets: this.upgradeButton.container, scale: 1.1, duration: 200, yoyo: true, repeat: 3 });
+      }
+      this.upgradesShown = pending;
+      this.upgradeButton.label.setText(`Улучшения: ${pending} (U)`);
+      this.upgradeButton.container.setVisible(pending > 0);
+    }
+    // Окно открыто, а выбирать уже нечего (например, включили автоулучшения) — закрываем.
+    if (this.cards.visible && !world.upgradeChoices) this.closeUpgrades();
+    if (this.pendingNotice && !this.cards.visible) {
+      this.showNotice(this.pendingNotice);
+      this.pendingNotice = '';
+    }
+  }
+
+  /** Открыть окно выбора улучшений (кнопка «Улучшения» или U). Пока оно открыто, мир на паузе. */
+  openUpgrades(): void {
+    if (this.cards.visible || !this.world.upgradeChoices) return;
+    this.recipePicker.hide();
+    this.recipeBook.hide();
+    this.buildMenu.setOpen(false);
+    this.world.upgradeMenuOpen = true;
+    this.cards.show(this.world);
+    Sound.click();
+  }
+
+  /** Закрыть окно выбора: оставшиеся выборы ждут на кнопке «Улучшения». */
+  private closeUpgrades(): void {
+    this.cards.hide();
+    this.world.upgradeMenuOpen = false;
   }
 
   private pickBuilding(type: BuildingType): void {
@@ -465,6 +526,10 @@ ${text}` : text;
 
   /** Закрывает верхнее открытое окно. Возвращает false, если закрывать было нечего. */
   closePanels(): boolean {
+    if (this.cards.visible) {
+      this.closeUpgrades();
+      return true;
+    }
     if (this.recipeBook.visible) {
       this.recipeBook.hide();
       return true;

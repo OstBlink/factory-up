@@ -8,7 +8,7 @@
 //   tutorial_step      {step, play_time_sec}                       — пройден шаг обучения
 //   building_placed    {building, level, play_time_sec}            — поставлено здание (не лента)
 //   level_up           {level, play_time_sec}                      — новый уровень
-//   upgrade_selected   {upgrade_id, level, phase, play_time_sec}   — выбрана карточка
+//   upgrade_selected   {upgrade_id, level, phase, play_time_sec, auto} — выбрано улучшение (auto: true — автоулучшение)
 //   goal_completed     {item, tier, amount, goal_sec, level, play_time_sec} — выполнено задание базы (goal_sec — сколько на него ушло)
 //   phase_changed      {phase, level, play_time_sec}               — началась новая фаза
 //   recipe_book_opened {level}                                     — открыт справочник рецептов

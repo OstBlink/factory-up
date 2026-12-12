@@ -1,14 +1,19 @@
-// Выбор улучшения при повышении уровня: затемнение экрана и 4 карточки (клик или клавиши 1–4).
+// Выбор улучшения при повышении уровня: затемнение экрана и 4 карточки (клик или клавиши 1–4),
+// под карточками — кнопка «Включить автоулучшения».
 
 import Phaser from 'phaser';
 import { BUILDINGS, COLORS } from '../balance';
 import { describeUpgrade, unlockedAtLevel } from '../sim/Progression';
 import type { World } from '../sim/World';
-import { textStyle } from './widgets';
+import { AUTO_UPGRADE_HINT } from '../Settings';
+import { addTooltip, makeButton, textStyle } from './widgets';
+import type { Button } from './widgets';
 
 const CARD_W = 210;
 const CARD_H = 210;
 const GAP = 16;
+const AUTO_BUTTON_W = 230;
+const AUTO_BUTTON_H = 38;
 
 export class UpgradeCards {
   readonly container: Phaser.GameObjects.Container;
@@ -18,8 +23,13 @@ export class UpgradeCards {
   private unlock: Phaser.GameObjects.Text;
   private cards: Phaser.GameObjects.Container[] = [];
   private choices: string[] = [];
+  private autoButton: Button;
 
-  constructor(private scene: Phaser.Scene, private onPick: (upgradeId: string) => void) {
+  constructor(
+    private scene: Phaser.Scene,
+    private onPick: (upgradeId: string) => void,
+    onAutoUpgrade: () => void,
+  ) {
     this.container = scene.add.container(0, 0).setVisible(false);
     // Затемнение ловит клики, чтобы под ним ничего не строилось.
     this.dim = scene.add.rectangle(0, 0, 10, 10, 0x05070a, 0.72).setOrigin(0, 0).setInteractive();
@@ -27,7 +37,9 @@ export class UpgradeCards {
     this.title.setStroke('#0f1115', 6);
     this.subtitle = scene.add.text(0, 0, 'Выбери одно улучшение (клик или 1–4)', textStyle(16, COLORS.text)).setOrigin(0.5);
     this.unlock = scene.add.text(0, 0, '', textStyle(17, '#9fe0b5', true)).setOrigin(0.5);
-    this.container.add([this.dim, this.title, this.subtitle, this.unlock]);
+    this.autoButton = makeButton(scene, 'Включить автоулучшения', AUTO_BUTTON_W, AUTO_BUTTON_H, onAutoUpgrade, 14);
+    addTooltip(scene, this.autoButton, AUTO_UPGRADE_HINT);
+    this.container.add([this.dim, this.title, this.subtitle, this.unlock, this.autoButton.container]);
   }
 
   get visible(): boolean {
@@ -40,6 +52,8 @@ export class UpgradeCards {
     this.choices = world.upgradeChoices;
     const level = world.level - world.pendingLevelUps + 1;
     this.title.setText(`Уровень ${level}!`);
+    const left = world.pendingLevelUps > 1 ? ` · осталось выборов: ${world.pendingLevelUps}` : '';
+    this.subtitle.setText(`Выбери одно улучшение (клик или 1–4) · Esc — выбрать позже${left}`);
     // Если на этом уровне открылись здания — пишем об этом прямо в окне выбора.
     const opened = unlockedAtLevel(level).map((t) => BUILDINGS[t].name);
     this.unlock.setText(opened.length > 0 ? `Открыто: ${opened.join(', ')} — смотри меню построек (B)` : '');
@@ -107,5 +121,6 @@ export class UpgradeCards {
       const row = Math.floor(i / perRow);
       card.setPosition(Math.round((screenW - totalW) / 2 + col * (CARD_W + GAP)), Math.round(top + row * (CARD_H + GAP)));
     });
+    this.autoButton.container.setPosition(Math.round((screenW - AUTO_BUTTON_W) / 2), Math.round(top + totalH + 24));
   }
 }

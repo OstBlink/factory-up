@@ -218,6 +218,9 @@ export class GameScene extends Phaser.Scene {
     if (ev.type === 'levelUp') track('level_up', { level: ev.level, play_time_sec });
     if (ev.type === 'phase') track('phase_changed', { phase: ev.phase, level: w.level, play_time_sec });
     if (ev.type === 'tutorial') track('tutorial_step', { step: ev.step, play_time_sec });
+    if (ev.type === 'autoUpgrade') {
+      track('upgrade_selected', { upgrade_id: ev.id, level: w.level, phase: w.phase, play_time_sec, auto: true });
+    }
     if (ev.type === 'goalDone') {
       track('goal_completed', { item: ev.item, tier: ITEMS[ev.item].tier, amount: ev.amount, goal_sec: ev.sec, level: w.level, play_time_sec });
     }
