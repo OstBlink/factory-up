@@ -76,6 +76,52 @@ export function makeButton(
   };
 }
 
+/** Сколько длится проявление и исчезновение подсказки к кнопке, мс. */
+const TOOLTIP_FADE_MS = 200;
+/** Отступ подсказки от кнопки и от края экрана, px. */
+const TOOLTIP_GAP = 8;
+/** Одна подсказка на сцену — переиспользуется всеми кнопками. */
+const tooltips = new WeakMap<Phaser.Scene, Phaser.GameObjects.Text>();
+
+/**
+ * Подсказка при наведении на кнопку: появляется без задержки над кнопкой (если не влезает — под ней),
+ * проявляется и тает за TOOLTIP_FADE_MS.
+ */
+export function addTooltip(scene: Phaser.Scene, button: Button, text: string): void {
+  button.bg.on('pointerover', () => showTooltip(scene, button, text));
+  button.bg.on('pointerout', () => hideTooltip(scene));
+  button.bg.on('pointerdown', () => hideTooltip(scene)); // кнопка могла исчезнуть после клика
+}
+
+function tooltipFor(scene: Phaser.Scene): Phaser.GameObjects.Text {
+  let tip = tooltips.get(scene);
+  if (!tip || !tip.scene) { // после перезапуска сцены старый объект уничтожен
+    tip = scene.add.text(0, 0, '', {
+      ...textStyle(13, COLORS.text), backgroundColor: '#0b0d12', padding: { x: 10, y: 6 }, wordWrap: { width: 280 },
+    }).setDepth(95).setAlpha(0).setVisible(false);
+    tooltips.set(scene, tip);
+  }
+  return tip;
+}
+
+function showTooltip(scene: Phaser.Scene, button: Button, text: string): void {
+  const tip = tooltipFor(scene).setText(text);
+  const b = button.container.getBounds();
+  const x = Phaser.Math.Clamp(b.centerX - tip.width / 2, TOOLTIP_GAP, scene.scale.width - tip.width - TOOLTIP_GAP);
+  const above = b.y - tip.height - TOOLTIP_GAP >= 0;
+  tip.setPosition(Math.round(x), Math.round(above ? b.y - tip.height - TOOLTIP_GAP : b.bottom + TOOLTIP_GAP));
+  scene.tweens.killTweensOf(tip);
+  tip.setVisible(true);
+  scene.tweens.add({ targets: tip, alpha: 1, duration: TOOLTIP_FADE_MS });
+}
+
+function hideTooltip(scene: Phaser.Scene): void {
+  const tip = tooltips.get(scene);
+  if (!tip || !tip.scene || !tip.visible) return;
+  scene.tweens.killTweensOf(tip);
+  scene.tweens.add({ targets: tip, alpha: 0, duration: TOOLTIP_FADE_MS, onComplete: () => tip.setVisible(false) });
+}
+
 /** Рамка «внимание»: расходящаяся и тающая обводка вокруг элемента. Размер задаётся через setSize. */
 export function makeAttentionRing(scene: Phaser.Scene, color: number): Phaser.GameObjects.Rectangle {
   const ring = scene.add.rectangle(0, 0, 10, 10).setStrokeStyle(3, color).setVisible(false);
