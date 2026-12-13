@@ -3,7 +3,8 @@
 // которого игрок уже встречал в прошлых заданиях (вместе с цепочками, из которых они делаются).
 
 import {
-  DEPOSITS, FIRST_GOAL, GOAL_AMOUNT_GROWTH, GOAL_BASE_AMOUNT, GOAL_BONUS_MULT, GOAL_MONEY_BASE, GOAL_TIER_PREV_CHANCE,
+  DEPOSITS, FIRST_GOAL, GOAL_AMOUNT_GROWTH, GOAL_BASE_AMOUNT, GOAL_BONUS_MULT, GOAL_MONEY_BASE, GOAL_NEW_ITEM_CHANCE,
+  GOAL_TIER_PREV_CHANCE,
   GOAL_TIER_TOP_CHANCE, ITEMS, RECIPES,
 } from '../balance';
 import type { Recipe } from '../balance';
@@ -60,16 +61,24 @@ export function learnGoalItem(world: World, item: ItemId): void {
   for (const step of howToMake(item)) world.knownItems.add(step.item);
 }
 
+/** Сырьё (руда) знакомо игроку сразу: все месторождения видны на карте. */
+function isKnown(world: World, item: ItemId): boolean {
+  return world.knownItems.has(item) || !RECIPES.some((r) => r.output === item);
+}
+
 /** Можно ли дать задание на предмет: это сырьё или все ингредиенты его рецепта игроку уже знакомы. */
 function isGoalReady(world: World, item: ItemId): boolean {
   const recipe = RECIPES.find((r) => r.output === item);
-  return !recipe || recipe.inputs.every((i) => world.knownItems.has(i.item));
+  return !recipe || recipe.inputs.every((i) => isKnown(world, i.item));
 }
 
 export function nextGoal(world: World): Goal {
   // Только то, что можно произвести и что не сложнее «один шаг от знакомого».
   const ready = producibleItems(world).filter((i) => isGoalReady(world, i));
-  const items = ready.length > 0 ? ready : producibleItems(world);
+  // Чаще — что-то новое, иначе игра ходит по кругу среди знакомых предметов.
+  const fresh = ready.filter((i) => !isKnown(world, i));
+  const pool = fresh.length > 0 && Math.random() < GOAL_NEW_ITEM_CHANCE ? fresh : ready;
+  const items = pool.length > 0 ? pool : producibleItems(world);
   const maxTier = Math.max(...items.map((i) => ITEMS[i].tier));
   const tier = rollTier(maxTier);
 
