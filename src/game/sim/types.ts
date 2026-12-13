@@ -144,12 +144,16 @@ export interface Goal {
 /** События мира для сцен: всплывающие числа, эффекты, уведомления. */
 export type GameEvent =
   | { type: 'xp'; amount: number }
-  | { type: 'goalDone'; item: ItemId; amount: number; bonus: number; sec: number }
+  | { type: 'goalDone'; item: ItemId; amount: number; bonus: number; sec: number; money: number }
   | { type: 'levelUp'; level: number }
   | { type: 'autoUpgrade'; id: string }
   | { type: 'unlock'; types: BuildingType[] }
   | { type: 'tutorial'; step: number }
-  | { type: 'phase'; phase: number };
+  | { type: 'phase'; phase: number; level: number }
+  /** Снесено препятствие (номер в OBSTACLES). */
+  | { type: 'obstacleCleared'; index: number; cost: number }
+  /** Препятствий не осталось: монеты превращены в опыт, задания дальше дают опыт вместо монет. */
+  | { type: 'currencyRetired'; xp: number };
 
 /** Результат проверки места для постройки. */
 export interface PlaceCheck {

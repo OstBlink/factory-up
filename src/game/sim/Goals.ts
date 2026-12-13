@@ -1,11 +1,13 @@
-// Задания базы: первое задание, генерация следующих из доступных предметов и учёт доставок.
+// Задания базы: первое задание, генерация следующих и учёт доставок.
+// Сложность растёт по знанию рецептов, а не по уровню: новое задание — это предмет, все ингредиенты
+// которого игрок уже встречал в прошлых заданиях (вместе с цепочками, из которых они делаются).
 
 import {
-  DEPOSITS, FIRST_GOAL, GOAL_AMOUNT_GROWTH, GOAL_BASE_AMOUNT, GOAL_BONUS_MULT, GOAL_TIER_PREV_CHANCE,
+  DEPOSITS, FIRST_GOAL, GOAL_AMOUNT_GROWTH, GOAL_BASE_AMOUNT, GOAL_BONUS_MULT, GOAL_MONEY_BASE, GOAL_TIER_PREV_CHANCE,
   GOAL_TIER_TOP_CHANCE, ITEMS, RECIPES,
 } from '../balance';
 import type { Recipe } from '../balance';
-import { addXp, isUnlocked, itemXp, xpMultiplier } from './Progression';
+import { addXp, demolishModifier, isUnlocked, itemXp, xpMultiplier } from './Progression';
 import type { Goal, ItemId } from './types';
 import type { World } from './World';
 
@@ -48,8 +50,26 @@ export function goalAmount(tier: number, level: number): number {
   return Math.max(1, Math.round(GOAL_BASE_AMOUNT[tier] * (1 + GOAL_AMOUNT_GROWTH * (level - 1))));
 }
 
+/** Монеты за задание на этот предмет: глубина предмета (тир + 1) × GOAL_MONEY_BASE. */
+export function goalMoney(item: ItemId): number {
+  return (ITEMS[item].tier + 1) * GOAL_MONEY_BASE;
+}
+
+/** Игрок «узнаёт» предмет задания и всю цепочку, из которой он делается. */
+export function learnGoalItem(world: World, item: ItemId): void {
+  for (const step of howToMake(item)) world.knownItems.add(step.item);
+}
+
+/** Можно ли дать задание на предмет: это сырьё или все ингредиенты его рецепта игроку уже знакомы. */
+function isGoalReady(world: World, item: ItemId): boolean {
+  const recipe = RECIPES.find((r) => r.output === item);
+  return !recipe || recipe.inputs.every((i) => world.knownItems.has(i.item));
+}
+
 export function nextGoal(world: World): Goal {
-  const items = producibleItems(world);
+  // Только то, что можно произвести и что не сложнее «один шаг от знакомого».
+  const ready = producibleItems(world).filter((i) => isGoalReady(world, i));
+  const items = ready.length > 0 ? ready : producibleItems(world);
   const maxTier = Math.max(...items.map((i) => ITEMS[i].tier));
   const tier = rollTier(maxTier);
 
@@ -60,6 +80,7 @@ export function nextGoal(world: World): Goal {
 
   const item = candidates[Math.floor(Math.random() * candidates.length)];
   const t = ITEMS[item].tier;
+  learnGoalItem(world, item);
   return { item, amount: goalAmount(t, world.level), delivered: 0, startedAt: world.playTime };
 }
 
@@ -72,10 +93,17 @@ export function countDelivery(world: World, item: ItemId): void {
   goal.delivered += 1;
   if (goal.delivered < goal.amount) return;
 
-  // Задание выполнено: бонус опыта и сразу новое задание.
-  const bonus = GOAL_BONUS_MULT * goal.amount * itemXp(item);
+  // Задание выполнено: бонус опыта, монеты (пока на карте есть препятствия) и сразу новое задание.
+  // Когда препятствий не осталось, монеты больше не нужны: вместо них задание даёт дополнительный опыт.
+  const money = goalMoney(item);
+  let bonus = GOAL_BONUS_MULT * goal.amount * itemXp(item);
+  if (world.currencyRetired) bonus += money * (10 - demolishModifier(world) / 10);
+  else world.money += money;
   const sec = Math.round(world.playTime - goal.startedAt);
-  world.events.push({ type: 'goalDone', item, amount: goal.amount, bonus: bonus * xpMultiplier(world), sec });
+  world.events.push({
+    type: 'goalDone', item, amount: goal.amount, bonus: bonus * xpMultiplier(world), sec,
+    money: world.currencyRetired ? 0 : money,
+  });
   addXp(world, bonus);
   world.goal = nextGoal(world);
 }

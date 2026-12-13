@@ -2,9 +2,10 @@
 // Любая ошибка (нет доступа, битые данные, другая версия) — просто новая игра, без падения.
 
 import { SAVE_KEY, SAVE_VERSION } from '../balance';
+import { learnGoalItem } from './Goals';
 import { rollUpgradeChoices } from './Progression';
 import { World } from './World';
-import type { Entity, Goal } from './types';
+import type { Entity, Goal, ItemId } from './types';
 
 export interface CameraState {
   x: number;
@@ -27,6 +28,11 @@ interface SaveData {
   nextItemId: number;
   entities: Entity[];
   camera: CameraState | null;
+  /** Поля ниже появились позже — в старых сохранениях их нет. */
+  money?: number;
+  currencyRetired?: boolean;
+  knownItems?: ItemId[];
+  destroyedObstacles?: number[];
 }
 
 export function saveGame(world: World, camera: CameraState | null): void {
@@ -45,6 +51,10 @@ export function saveGame(world: World, camera: CameraState | null): void {
     nextItemId: world.nextItemId,
     entities: [...world.entities.values()],
     camera,
+    money: world.money,
+    currencyRetired: world.currencyRetired,
+    knownItems: [...world.knownItems],
+    destroyedObstacles: [...world.destroyedObstacles],
   };
   try {
     localStorage.setItem(SAVE_KEY, JSON.stringify(data));
@@ -73,6 +83,12 @@ export function loadGame(): { world: World; camera: CameraState | null } | null 
     world.phase = data.phase ?? 1;
     world.nextId = data.nextId;
     world.nextItemId = data.nextItemId;
+    world.money = data.money ?? 0;
+    world.currencyRetired = data.currencyRetired ?? false;
+    // В старых сохранениях знания нет: считаем знакомой цепочку текущего задания.
+    for (const item of data.knownItems ?? []) world.knownItems.add(item);
+    learnGoalItem(world, world.goal.item);
+    for (const index of data.destroyedObstacles ?? []) world.clearObstacle(index);
     for (const e of data.entities) world.addEntity(e);
     if (world.pendingLevelUps > 0 && !world.upgradeChoices) world.upgradeChoices = rollUpgradeChoices(world);
     return { world, camera: data.camera ?? null };

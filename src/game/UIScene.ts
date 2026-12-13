@@ -79,6 +79,11 @@ export class UIScene extends Phaser.Scene {
   private timerText!: Phaser.GameObjects.Text;
   /** Подсказка под таймером, как попасть в фазу 2 (видна только в фазе 1). */
   private phaseHint!: Phaser.GameObjects.Text;
+  /** Монеты за задания (для сноса препятствий); скрыты, когда препятствий не осталось. */
+  private moneyPanel!: Phaser.GameObjects.Container;
+  private moneyText!: Phaser.GameObjects.Text;
+  /** Подсказка у курсора: цена сноса препятствия. */
+  private cursorHint!: Phaser.GameObjects.Text;
   /** Уведомления этого кадра (уровень, открытия, автоулучшения) — показываются одной надписью. */
   private pendingNotice = '';
 
@@ -238,6 +243,12 @@ export class UIScene extends Phaser.Scene {
   }
 
   private createMessages(): void {
+    this.moneyPanel = this.add.container(0, 12);
+    const moneyBg = makePanel(this, 140, 34);
+    this.moneyText = this.add.text(70, 17, '', textStyle(14, '#f5d76e', true)).setOrigin(0.5);
+    this.moneyPanel.add([moneyBg, this.moneyText]);
+    this.cursorHint = this.add.text(0, 0, '', { ...textStyle(13, COLORS.text, true), backgroundColor: '#0b0d12', padding: { x: 8, y: 4 } })
+      .setDepth(90).setVisible(false);
     this.toast = this.add.text(0, 0, '', { ...textStyle(15, '#ffd6d6', true), backgroundColor: '#2a1618', padding: { x: 12, y: 6 } })
       .setOrigin(0.5).setAlpha(0);
     this.notice = this.add.text(0, 0, '', { ...textStyle(20, COLORS.accentText, true), backgroundColor: '#171a21', padding: { x: 18, y: 10 }, align: 'center' })
@@ -267,6 +278,7 @@ export class UIScene extends Phaser.Scene {
     this.buildingPanel.layout(w);
     this.pauseButton.container.setPosition(w - 132, 12);
     this.timerPanel.setPosition(w - 132 - 12 - 150, 12);
+    this.moneyPanel.setPosition(w - 132 - 12 - 150 - 12 - 140, 12);
     this.phaseHint.setPosition(w - 12, 54);
     this.goalGuide.layout(w);
 
@@ -328,6 +340,8 @@ export class UIScene extends Phaser.Scene {
     // Фаза и игровое время (на паузе не идёт — время считает сама симуляция).
     this.timerText.setText(`Фаза ${world.phase} · ${formatTime(world.playTime)}`);
     this.phaseHint.setVisible(world.phase === 1);
+    this.moneyPanel.setVisible(!world.currencyRetired);
+    this.moneyText.setText(`Монеты: ${world.money}`);
 
     this.buildMenu.update(world);
     this.buildingPanel.update(world);
@@ -409,6 +423,12 @@ export class UIScene extends Phaser.Scene {
       this.addNotice(this.world.autoUpgrade ? `Уровень ${ev.level}!` : `Уровень ${ev.level}! Выбери улучшение — кнопка «Улучшения» или U`);
     }
     if (ev.type === 'autoUpgrade') this.addNotice(`Автоулучшение: ${describeUpgrade(this.world, ev.id).title}`);
+    if (ev.type === 'obstacleCleared') {
+      this.tweens.add({ targets: this.moneyPanel, scale: 1.08, duration: 160, yoyo: true, ease: 'Quad.easeOut' });
+    }
+    if (ev.type === 'currencyRetired') {
+      this.addNotice(`Все препятствия снесены! Монеты превращены в опыт (+${ev.xp}).\nДальше задания дают больше опыта вместо монет`);
+    }
     if (ev.type === 'phase') this.showPhase(ev.phase);
     if (ev.type === 'goalDone') {
       this.tweens.add({ targets: this.goalPanel, scale: 1.05, duration: 160, yoyo: true, ease: 'Quad.easeOut' });
@@ -547,6 +567,19 @@ export class UIScene extends Phaser.Scene {
       return true;
     }
     return false;
+  }
+
+  /** Подсказка у курсора (null — скрыть). affordable — хватает ли монет: зелёный или красный текст. */
+  setCursorHint(text: string | null, x: number, y: number, affordable: boolean): void {
+    if (text === null) {
+      this.cursorHint.setVisible(false);
+      return;
+    }
+    this.cursorHint.setText(text).setColor(affordable ? '#9fe0b5' : '#ffb3b3').setVisible(true);
+    // Справа-снизу от курсора, но не за краем экрана.
+    const hx = Math.min(x + 16, this.scale.width - this.cursorHint.width - 8);
+    const hy = Math.min(y + 20, this.scale.height - this.cursorHint.height - 8);
+    this.cursorHint.setPosition(Math.round(hx), Math.round(hy));
   }
 
   /** Находится ли курсор над элементом интерфейса (тогда карта клик не получает). */

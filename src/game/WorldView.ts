@@ -12,7 +12,7 @@ import { beltShape } from './sim/Belts';
 import { getRecipe, portCell } from './sim/Buildings';
 import { DX, DY, opposite } from './sim/types';
 import type { Dir, Entity, Machine } from './sim/types';
-import { forEachMovingItem } from './sim/World';
+import { TERRAIN_FREE, forEachMovingItem } from './sim/World';
 import type { World } from './sim/World';
 import { textStyle } from './ui/widgets';
 
@@ -20,6 +20,8 @@ import { textStyle } from './ui/widgets';
 export const DEPTH = {
   terrain: 0,
   water: 1,
+  /** Земля на месте снесённых препятствий — поверх рельефа и бликов воды. */
+  cleared: 1.5,
   base: 2,
   belts: 3,
   logistics: 4,
@@ -72,6 +74,9 @@ export class WorldView {
   private itemPool: Phaser.GameObjects.Image[] = [];
   private itemKeys: string[] = [];
   private seenVersion = -1;
+  /** Земля на месте снесённых препятствий; перерисовывается, когда их становится больше. */
+  private cleared!: Phaser.GameObjects.Graphics;
+  private clearedShown = 0;
 
   private signBg!: Phaser.GameObjects.Rectangle;
   private signIcon!: Phaser.GameObjects.Image;
@@ -100,6 +105,7 @@ export class WorldView {
   private createStatic(): void {
     const s = this.scene;
     s.add.image(0, 0, 'terrain').setOrigin(0, 0).setDepth(DEPTH.terrain);
+    this.cleared = s.add.graphics().setDepth(DEPTH.cleared);
 
     // Медленно «плывущие» светлые блики на воде.
     OBSTACLES.forEach((o, i) => {
@@ -127,6 +133,27 @@ export class WorldView {
     s.add.text(c.x, c.y + 64, 'БАЗА', textStyle(18, '#9fe0b5', true)).setOrigin(0.5).setDepth(DEPTH.base);
 
     this.createDepositLabels();
+  }
+
+  /**
+   * Снесённые препятствия: поверх нарисованного рельефа — обычная земля с сеткой.
+   * Клетки, где по-прежнему стоит другое (не снесённое) препятствие, не трогаем.
+   */
+  private drawCleared(): void {
+    if (this.world.destroyedObstacles.size === this.clearedShown) return;
+    this.clearedShown = this.world.destroyedObstacles.size;
+    const g = this.cleared.clear();
+    for (const index of this.world.destroyedObstacles) {
+      const o = OBSTACLES[index];
+      for (let y = o.y; y < o.y + o.h; y++) {
+        for (let x = o.x; x < o.x + o.w; x++) {
+          if (!this.world.inBounds(x, y) || this.world.terrainAt(x, y) !== TERRAIN_FREE) continue;
+          g.fillStyle(COLORS.mapBg, 1).fillRect(x * CELL, y * CELL, CELL, CELL);
+          g.fillStyle(COLORS.grid, 1).fillRect(x * CELL, y * CELL, 1, CELL).fillRect(x * CELL, y * CELL, CELL, 1);
+          g.fillRect((x + 1) * CELL, y * CELL, 1, CELL).fillRect(x * CELL, (y + 1) * CELL, CELL, 1);
+        }
+      }
+    }
   }
 
   /** Подписи месторождений: название руды под ним (у нижнего края карты — над ним). */
@@ -181,6 +208,7 @@ export class WorldView {
   private syncEntities(): void {
     if (this.seenVersion === this.world.version) return;
     this.seenVersion = this.world.version;
+    this.drawCleared();
 
     for (const [id, view] of this.views) {
       if (!this.world.entities.has(id)) {

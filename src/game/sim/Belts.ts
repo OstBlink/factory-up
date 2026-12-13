@@ -240,11 +240,13 @@ function feedsFrom(world: World, b: Belt, side: Dir): boolean {
 /**
  * Форма ленты для отрисовки: 'left' / 'right' — уголок, вход с левого / правого бока;
  * 'straight' — прямая. Уголок получается, если сзади в ленту ничего не входит, а сбоку — ровно один вход.
+ * extraFeed — сторона, в которую войдёт ещё не построенная лента (для «призрака» протяжки).
  */
-export function beltShape(world: World, b: Belt): 'straight' | 'left' | 'right' {
-  if (feedsFrom(world, b, opposite(b.dir))) return 'straight';
-  const fromLeft = feedsFrom(world, b, turnLeft(b.dir));
-  const fromRight = feedsFrom(world, b, turnRight(b.dir));
+export function beltShape(world: World, b: Belt, extraFeed: Dir | null = null): 'straight' | 'left' | 'right' {
+  const feeds = (side: Dir) => side === extraFeed || feedsFrom(world, b, side);
+  if (feeds(opposite(b.dir))) return 'straight';
+  const fromLeft = feeds(turnLeft(b.dir));
+  const fromRight = feeds(turnRight(b.dir));
   if (fromLeft && !fromRight) return 'left';
   if (fromRight && !fromLeft) return 'right';
   return 'straight';

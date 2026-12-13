@@ -1,7 +1,7 @@
 // Прогрессия: опыт за предметы, кривая уровней, открытие зданий по уровню и карточки улучшений.
 
 import {
-  AUTO_UPGRADE_MAX_LEAD, BELT_CAPACITY, BELT_SPEED, BUILDINGS, BUILD_MENU_ORDER, ITEMS, TIER_XP, UPGRADE_BELT_CAPACITY_STEP,
+  AUTO_UPGRADE_MAX_LEAD, BELT_CAPACITY, DEMOLISH_COST_BASE, DEMOLISH_COST_MIN, DEMOLISH_UPGRADE_STEP, PHASE2_XP_COST_MULT, BELT_SPEED, BUILDINGS, BUILD_MENU_ORDER, ITEMS, TIER_XP, UPGRADE_BELT_CAPACITY_STEP,
   UPGRADE_BELT_SPEED_STEP, UPGRADE_CHOICES, UPGRADE_OUTPUT_STEP, UPGRADE_SPEED_STEP, UPGRADE_WEIGHTS,
   PHASE2_LEVEL, PHASE2_SPEED_MULT, UPGRADE_XP_STEP, XP_BASE, XP_GROWTH,
 } from '../balance';
@@ -13,9 +13,13 @@ import type { World } from './World';
 // Опыт и уровни
 // ---------------------------------------------------------------------------
 
-/** Опыт, нужный для перехода с уровня level на следующий. */
+/**
+ * Опыт, нужный для перехода с уровня level на следующий. Начиная с уровня фазы 2 уровни дороже
+ * в PHASE2_XP_COST_MULT раз: фаза 2 начинается ровно на PHASE2_LEVEL (см. addXp).
+ */
 export function xpToNext(level: number): number {
-  return Math.round(XP_BASE * Math.pow(XP_GROWTH, level - 1));
+  const phaseMult = level >= PHASE2_LEVEL ? PHASE2_XP_COST_MULT : 1;
+  return Math.round(XP_BASE * Math.pow(XP_GROWTH, level - 1) * phaseMult);
 }
 
 /** Опыт за один предмет (зависит только от тира). */
@@ -42,6 +46,12 @@ export function addXp(world: World, baseAmount: number): void {
     world.events.push({ type: 'levelUp', level: world.level });
     const opened = unlockedAtLevel(world.level);
     if (opened.length > 0) world.events.push({ type: 'unlock', types: opened });
+    // Фаза 2 — ровно на своём уровне: крупный бонус не «перепрыгнет» через неё.
+    // Остаток опыта сохраняется и дорастит уровень при следующем начислении, уже по ценам фазы 2.
+    if (shouldEnterPhase2(world)) {
+      enterPhase2(world);
+      break;
+    }
   }
   if (world.autoUpgrade) {
     autoUpgradeAll(world);
@@ -67,7 +77,7 @@ export function shouldEnterPhase2(world: World): boolean {
 /** Сам переход в фазу 2 — один раз. Скорость дальше берётся из phaseSpeedMultiplier. */
 export function enterPhase2(world: World): void {
   world.phase = 2;
-  world.events.push({ type: 'phase', phase: 2 });
+  world.events.push({ type: 'phase', phase: 2, level: world.level });
 }
 
 /**
@@ -123,6 +133,11 @@ export function beltCapacity(world: World): number {
   return BELT_CAPACITY + UPGRADE_BELT_CAPACITY_STEP * stacks(world, 'beltCapacity');
 }
 
+/** Модификатор цены сноса препятствий: базовый минус улучшения «Дешёвый снос», но не ниже минимума. */
+export function demolishModifier(world: World): number {
+  return Math.max(DEMOLISH_COST_MIN, DEMOLISH_COST_BASE - DEMOLISH_UPGRADE_STEP * stacks(world, 'demolish'));
+}
+
 /** Все улучшения, применимые сейчас (только для открытых зданий), с весами выпадения. */
 function availableUpgrades(world: World): { id: string; weight: number }[] {
   const list: { id: string; weight: number }[] = [];
@@ -134,6 +149,10 @@ function availableUpgrades(world: World): { id: string; weight: number }[] {
   list.push({ id: 'beltSpeed', weight: UPGRADE_WEIGHTS.beltSpeed });
   list.push({ id: 'beltCapacity', weight: UPGRADE_WEIGHTS.beltCapacity });
   list.push({ id: 'xp', weight: UPGRADE_WEIGHTS.xp });
+  // «Дешёвый снос» — пока есть что сносить и цена ещё не на минимуме.
+  if (world.obstaclesLeft() > 0 && demolishModifier(world) > DEMOLISH_COST_MIN) {
+    list.push({ id: 'demolish', weight: UPGRADE_WEIGHTS.demolish });
+  }
   return list;
 }
 
@@ -232,6 +251,15 @@ export function describeUpgrade(world: World, id: string): { title: string; effe
       title: 'Вместимость конвейеров',
       effect: `+${UPGRADE_BELT_CAPACITY_STEP} предмет на клетку`,
       change: `Предметов на клетке: ${now} → ${now + UPGRADE_BELT_CAPACITY_STEP}`,
+    };
+  }
+  if (kind === 'demolish') {
+    const now = demolishModifier(world);
+    const next = Math.max(DEMOLISH_COST_MIN, now - DEMOLISH_UPGRADE_STEP);
+    return {
+      title: 'Дешёвый снос',
+      effect: `−${DEMOLISH_UPGRADE_STEP} монет к цене сноса каждой клетки препятствия`,
+      change: `Цена клетки: ${now} → ${next}`,
     };
   }
   const now = xpMultiplier(world);

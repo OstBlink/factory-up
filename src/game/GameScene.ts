@@ -11,10 +11,12 @@ import { clearSave, loadGame, saveGame } from './sim/Save';
 import type { CameraState } from './sim/Save';
 import { canLayBelt, planBeltRoute, snapToPort } from './sim/BeltRoute';
 import type { PathCell } from './sim/BeltRoute';
+import { beltShape } from './sim/Belts';
 import { outputTarget } from './sim/Buildings';
-import { isMachineType, opposite, turnLeft, turnRight } from './sim/types';
-import type { BuildingType, Dir, GameEvent, Machine } from './sim/types';
-import { TERRAIN_ROCK, TERRAIN_WATER, World } from './sim/World';
+import { checkPlaceOverBelts, overBeltPlacement } from './sim/OverBelts';
+import { isMachineType, opposite, turnRight } from './sim/types';
+import type { Belt, BuildingType, Dir, GameEvent, Machine, PlaceCheck } from './sim/types';
+import { World } from './sim/World';
 import { Sound } from './Sound';
 import { setGameContext, track } from './Telemetry';
 import type { TelemetryParams } from './Telemetry';
@@ -41,6 +43,14 @@ interface Drag {
   camY: number;
   /** Для конвейера: протяжка началась у выхода здания — направление ленты в первой клетке. */
   startDir: Dir | null;
+}
+
+/** Куда встанет постройка: левый верхний угол, направление выхода и встаёт ли она поверх лент. */
+interface BuildPlacement {
+  x: number;
+  y: number;
+  dir: Dir;
+  overBelts: boolean;
 }
 
 /** Путь протяжки ленты и здание, к порту которого «прилип» её конец (если прилип). */
@@ -191,9 +201,12 @@ export class GameScene extends Phaser.Scene {
       if (ev.type === 'xp') this.xpPopup += ev.amount;
       if (ev.type === 'goalDone') {
         this.view.goalBurst();
-        this.view.popText(`Задание! +${formatNumber(ev.bonus)}`, '#9fe0b5', 22);
+        const money = ev.money > 0 ? ` · +${ev.money} монет` : '';
+        this.view.popText(`Задание! +${formatNumber(ev.bonus)}${money}`, '#9fe0b5', 22);
         Sound.goal();
       }
+      if (ev.type === 'obstacleCleared') Sound.remove();
+      if (ev.type === 'currencyRetired') Sound.levelUp();
       if (ev.type === 'levelUp' || ev.type === 'phase') Sound.levelUp();
       if (ev.type === 'unlock') this.time.delayedCall(300, () => Sound.unlock());
       if (ev.type === 'tutorial' && ev.step === 2) this.scheduleTutorialEnd();
@@ -216,7 +229,7 @@ export class GameScene extends Phaser.Scene {
     const w = this.world;
     const play_time_sec = Math.round(w.playTime);
     if (ev.type === 'levelUp') track('level_up', { level: ev.level, play_time_sec });
-    if (ev.type === 'phase') track('phase_changed', { phase: ev.phase, level: w.level, play_time_sec });
+    if (ev.type === 'phase') track('phase_changed', { phase: ev.phase, level: ev.level, play_time_sec });
     if (ev.type === 'tutorial') track('tutorial_step', { step: ev.step, play_time_sec });
     if (ev.type === 'autoUpgrade') {
       track('upgrade_selected', { upgrade_id: ev.id, level: w.level, phase: w.phase, play_time_sec, auto: true });
@@ -450,6 +463,11 @@ export class GameScene extends Phaser.Scene {
         break;
       case 'normal': {
         const e = this.world.cellAt(cell.x, cell.y);
+        // Клик по препятствию — снос за монеты (цена видна у курсора).
+        if (e === null && this.world.obstacleIndexAt(cell.x, cell.y) >= 0) {
+          this.demolishAt(cell.x, cell.y);
+          break;
+        }
         const id = e !== null && e !== 'base' && e.kind === 'machine' ? e.id : null;
         this.events.emit('select', id);
         if (id !== null) Sound.click();
@@ -498,31 +516,64 @@ export class GameScene extends Phaser.Scene {
 
     const overUi = this.ui()?.isPointerOverUI(pointer) ?? false;
     this.updateGhost(overUi);
+    this.updateDemolishHint(pointer, overUi);
+  }
+
+  /** У препятствия под курсором — цена сноса (в обычном режиме и в режиме удаления). */
+  private updateDemolishHint(pointer: Phaser.Input.Pointer, overUi: boolean): void {
+    let text: string | null = null;
+    let affordable = false;
+    const index = this.world.obstacleIndexAt(this.hoverX, this.hoverY);
+    if (index >= 0 && !overUi && !this.drag && (this.mode === 'normal' || this.mode === 'delete')) {
+      const cost = this.world.demolishCost(index);
+      affordable = this.world.money >= cost;
+      text = affordable ? `Снести за ${cost} монет — клик` : `Снос: ${cost} монет (есть ${this.world.money})`;
+    }
+    this.ui()?.setCursorHint(text, pointer.x, pointer.y, affordable);
+  }
+
+  private demolishAt(x: number, y: number): void {
+    const result = this.world.demolish(x, y);
+    if (!result.ok) {
+      this.hint(result.reason);
+      Sound.error();
+    }
   }
 
   // ---------------------------------------------------------------------------
   // Постройка, конвейеры, удаление
   // ---------------------------------------------------------------------------
 
-  /** Левый верхний угол постройки под курсором. Бур «прилипает» к месторождению. */
-  private buildOrigin(): { x: number; y: number } | null {
+  /**
+   * Где встанет постройка под курсором. Бур «прилипает» к месторождению, остальные постройки —
+   * к лентам рядом с курсором (тогда направление берётся от ленты, см. sim/OverBelts.ts).
+   */
+  private buildPlacement(): BuildPlacement | null {
     if (!this.buildType) return null;
+    const over = overBeltPlacement(this.world, this.buildType, this.hoverX, this.hoverY);
+    if (over) return { ...over, overBelts: true };
     if (this.buildType === 'drill') {
       const index = this.world.depositAt(this.hoverX, this.hoverY);
       if (index >= 0) {
         const d = DEPOSITS[index];
         if (this.drillAutoDir) this.rotation = dirToBase(d.x + 1, d.y + 1);
-        return { x: d.x, y: d.y };
+        return { x: d.x, y: d.y, dir: this.rotation, overBelts: false };
       }
     }
     const half = (BUILDINGS[this.buildType].size - 1) / 2;
-    return { x: this.hoverX - half, y: this.hoverY - half };
+    return { x: this.hoverX - half, y: this.hoverY - half, dir: this.rotation, overBelts: false };
+  }
+
+  private checkPlacement(type: BuildingType, p: BuildPlacement): PlaceCheck {
+    return p.overBelts ? checkPlaceOverBelts(this.world, type, p.x, p.y, p.dir) : this.world.checkPlace(type, p.x, p.y);
   }
 
   private placeSelected(): void {
-    const origin = this.buildOrigin();
+    const origin = this.buildPlacement();
     if (!origin || !this.buildType) return;
-    const result = this.world.placeBuilding(this.buildType, origin.x, origin.y, this.rotation);
+    const result = origin.overBelts
+      ? this.world.placeOverBelts(this.buildType, origin.x, origin.y, origin.dir)
+      : this.world.placeBuilding(this.buildType, origin.x, origin.y, origin.dir);
     if (!result.ok) {
       this.hint(result.reason);
       Sound.error();
@@ -604,8 +655,8 @@ export class GameScene extends Phaser.Scene {
       return;
     }
     if (cell === null) {
-      const t = this.world.terrainAt(x, y);
-      if (explain && (t === TERRAIN_ROCK || t === TERRAIN_WATER)) this.hint('Препятствия удалить нельзя');
+      // Препятствие сносится только кликом (не протяжкой), за монеты.
+      if (explain && this.world.obstacleIndexAt(x, y) >= 0) this.demolishAt(x, y);
       else if (explain && this.world.depositAt(x, y) >= 0) this.hint('Месторождение удалить нельзя');
       return;
     }
@@ -630,10 +681,10 @@ export class GameScene extends Phaser.Scene {
     if (overUi && !this.drag) return;
 
     if (this.mode === 'build' && this.buildType) {
-      const origin = this.buildOrigin();
+      const origin = this.buildPlacement();
       if (!origin) return;
-      const ghost = this.getGhost(this.buildType, this.rotation);
-      const ok = this.world.checkPlace(this.buildType, origin.x, origin.y).ok;
+      const ghost = this.getGhost(this.buildType, origin.dir);
+      const ok = this.checkPlacement(this.buildType, origin).ok;
       ghost.setPosition(origin.x * CELL, origin.y * CELL).setVisible(true);
       for (const child of ghost.list) {
         if (child instanceof Phaser.GameObjects.Image) child.setTint(ok ? 0x9cffaa : 0xff6b6b);
@@ -658,9 +709,10 @@ export class GameScene extends Phaser.Scene {
         if (i >= this.beltGhosts.length) {
           this.beltGhosts.push(this.add.image(0, 0, 'belt0').setDepth(DEPTH.ghost).setAlpha(0.7));
         }
-        // На повороте призрак рисуется уголком: вход — со стороны предыдущей клетки.
-        const inSide = i > 0 ? opposite(path[i - 1].dir) : opposite(c.dir);
-        const shape = inSide === turnLeft(c.dir) ? 'left' : inSide === turnRight(c.dir) ? 'right' : 'straight';
+        // Форма — по тому же правилу, что у настоящей ленты: вход от предыдущей клетки пути
+        // плюс то, что уже подаёт в эту клетку (например, выход бура сбоку от первой клетки).
+        const virtual: Belt = { kind: 'belt', id: -1, x: c.x, y: c.y, dir: c.dir, items: [] };
+        const shape = beltShape(this.world, virtual, i > 0 ? opposite(path[i - 1].dir) : null);
         const ok = canLayBelt(this.world, c.x, c.y);
         this.beltGhosts[i]
           .setTexture(`${BELT_TEXTURE[shape]}0`)

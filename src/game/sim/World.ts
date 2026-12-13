@@ -6,12 +6,13 @@ import {
 } from '../balance';
 import { advanceLane, forEachItemIn, placeItems } from './Belts';
 import { getRecipe, outputTarget, updateMachine } from './Buildings';
-import { countDelivery, firstGoal } from './Goals';
+import { countDelivery, firstGoal, learnGoalItem } from './Goals';
 import { updateJams } from './Jams';
 import type { JamState } from './Jams';
 import { updateBridge, updateMerger, updateSplitter } from './Logistics';
+import { checkPlaceOverBelts } from './OverBelts';
 import {
-  applyUpgrade, autoUpgradeAll, beltCapacity, beltSpeed, checkPhase, isUnlocked, rollUpgradeChoices,
+  addXp, applyUpgrade, autoUpgradeAll, beltCapacity, beltSpeed, checkPhase, demolishModifier, isUnlocked, rollUpgradeChoices,
 } from './Progression';
 import { DX, DY, isMachineType, opposite, turnLeft, turnRight } from './types';
 import type {
@@ -37,6 +38,12 @@ export class World {
   /** Улучшения выбираются сами (настройка игрока, её задаёт интерфейс). Не сохраняется. */
   autoUpgrade = false;
   goal: Goal = firstGoal();
+  /** Предметы, которые игрок уже встречал в заданиях (с цепочками) — от них зависит следующее задание. */
+  readonly knownItems = new Set<ItemId>();
+  /** Монеты за задания — тратятся на снос препятствий. */
+  money = 0;
+  /** Препятствий не осталось: монеты превращены в опыт, задания дают опыт вместо монет. */
+  currencyRetired = false;
   /** Шаг обучения: 0 — поставь бур, 1 — протяни ленту, 2 — финальная подсказка, 3 — пройдено. */
   tutorial = 0;
   /** Игровое время в секундах: растёт только во время тиков, поэтому пауза его не двигает. */
@@ -48,6 +55,10 @@ export class World {
   readonly terrain = new Uint8Array(MAP_W * MAP_H);
   /** Индекс месторождения в клетке или -1. */
   readonly deposit = new Int8Array(MAP_W * MAP_H).fill(-1);
+  /** Номер препятствия (индекс в OBSTACLES) в клетке или -1. Снесённые препятствия здесь уже -1. */
+  readonly obstacle = new Int16Array(MAP_W * MAP_H).fill(-1);
+  /** Номера снесённых препятствий (сохраняются). */
+  readonly destroyedObstacles = new Set<number>();
   readonly cells: Cell[] = new Array<Cell>(MAP_W * MAP_H).fill(null);
   readonly entities = new Map<number, Entity>();
 
@@ -65,14 +76,16 @@ export class World {
   private orderDirty = true;
 
   constructor() {
-    for (const o of OBSTACLES) {
+    OBSTACLES.forEach((o, index) => {
       const value = o.type === 'rock' ? TERRAIN_ROCK : TERRAIN_WATER;
       for (let y = o.y; y < o.y + o.h; y++) {
         for (let x = o.x; x < o.x + o.w; x++) {
-          if (this.inBounds(x, y)) this.terrain[y * MAP_W + x] = value;
+          if (!this.inBounds(x, y)) continue;
+          this.terrain[y * MAP_W + x] = value;
+          this.obstacle[y * MAP_W + x] = index;
         }
       }
-    }
+    });
     DEPOSITS.forEach((d, index) => {
       for (let y = d.y; y < d.y + DEPOSIT_SIZE; y++) {
         for (let x = d.x; x < d.x + DEPOSIT_SIZE; x++) this.deposit[y * MAP_W + x] = index;
@@ -81,6 +94,7 @@ export class World {
     for (let y = BASE_Y; y < BASE_Y + BASE_SIZE; y++) {
       for (let x = BASE_X; x < BASE_X + BASE_SIZE; x++) this.cells[y * MAP_W + x] = 'base';
     }
+    learnGoalItem(this, this.goal.item);
   }
 
   // ---------------------------------------------------------------------------
@@ -98,6 +112,30 @@ export class World {
 
   terrainAt(x: number, y: number): number {
     return this.inBounds(x, y) ? this.terrain[y * MAP_W + x] : TERRAIN_ROCK;
+  }
+
+  /** Номер препятствия в клетке или -1. */
+  obstacleIndexAt(x: number, y: number): number {
+    return this.inBounds(x, y) ? this.obstacle[y * MAP_W + x] : -1;
+  }
+
+  /** Сколько клеток занимает препятствие (только те, где оно ещё стоит). */
+  obstacleCells(index: number): number {
+    let count = 0;
+    for (const v of this.obstacle) if (v === index) count++;
+    return count;
+  }
+
+  /** Цена сноса препятствия: клетки × модификатор (улучшение «Дешёвый снос» его снижает). */
+  demolishCost(index: number): number {
+    return this.obstacleCells(index) * demolishModifier(this);
+  }
+
+  /** Сколько препятствий ещё стоит на карте. */
+  obstaclesLeft(): number {
+    const left = new Set<number>();
+    for (const v of this.obstacle) if (v >= 0) left.add(v);
+    return left.size;
   }
 
   depositAt(x: number, y: number): number {
@@ -255,6 +293,56 @@ export class World {
     if (!check.ok) return check;
     this.addEntity({ kind: 'belt', id: this.nextId++, x, y, dir, items: [] });
     return check;
+  }
+
+  /**
+   * Ставит постройку поверх лент (см. OverBelts.ts): ленты в её клетках убираются, а поток идёт
+   * через постройку — направление dir совпадает с направлением ленты. Предметы на убранных лентах исчезают.
+   */
+  placeOverBelts(type: BuildingType, x: number, y: number, dir: Dir): PlaceCheck {
+    const check = checkPlaceOverBelts(this, type, x, y, dir);
+    if (!check.ok) return check;
+    const size = BUILDINGS[type].size;
+    for (let cy = y; cy < y + size; cy++) {
+      for (let cx = x; cx < x + size; cx++) {
+        const cell = this.cellAt(cx, cy);
+        if (cell !== null && cell !== 'base' && cell.kind === 'belt') this.remove(cx, cy);
+      }
+    }
+    return this.placeBuilding(type, x, y, dir);
+  }
+
+  /** Снести препятствие в клетке за монеты. Если препятствий не осталось — монеты превращаются в опыт. */
+  demolish(x: number, y: number): PlaceCheck {
+    const index = this.obstacleIndexAt(x, y);
+    if (index < 0) return { ok: false, reason: 'Здесь нет препятствия' };
+    const cost = this.demolishCost(index);
+    if (this.money < cost) return { ok: false, reason: `Не хватает монет: снос стоит ${cost}, есть ${this.money}` };
+    this.money -= cost;
+    this.clearObstacle(index);
+    this.events.push({ type: 'obstacleCleared', index, cost });
+    if (this.obstaclesLeft() === 0) this.retireCurrency();
+    return { ok: true, reason: '' };
+  }
+
+  /** Убирает препятствие с карты (и при сносе, и при загрузке сохранения). */
+  clearObstacle(index: number): void {
+    for (let i = 0; i < this.obstacle.length; i++) {
+      if (this.obstacle[i] !== index) continue;
+      this.obstacle[i] = -1;
+      this.terrain[i] = TERRAIN_FREE;
+    }
+    this.destroyedObstacles.add(index);
+    this.changed();
+  }
+
+  /** Все препятствия снесены: оставшиеся монеты — в опыт (1 монета = 1 опыт до множителя), дальше задания дают опыт. */
+  private retireCurrency(): void {
+    const xp = this.money;
+    this.money = 0;
+    this.currencyRetired = true;
+    if (xp > 0) addXp(this, xp);
+    this.events.push({ type: 'currencyRetired', xp });
   }
 
   /** Удаляет объект в клетке. Базу, скалы и воду удалить нельзя. Предметы внутри исчезают. */
