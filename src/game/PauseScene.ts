@@ -6,29 +6,13 @@ import { COLORS, PAUSE_BLUR_STRENGTH } from './balance';
 import type { GameScene } from './GameScene';
 import { TUTORIAL } from './sim/Tutorial';
 import { isSoundOn, Sound, toggleSound } from './Sound';
+import { CONTROLS, CONTROLS_ROW_H, addControlsList } from './ui/ControlsList';
 import { TutorialPointer } from './ui/TutorialPointer';
 import { addTooltip, makeButton, makePanel, textStyle } from './ui/widgets';
 
 const WIDTH = 300;
 const BUTTON_H = 42;
 const CONTROLS_W = 560;
-
-/** Все клавиши и действия мыши: [что нажать, что делает]. */
-const CONTROLS: [string, string][] = [
-  ['ЛКМ', 'Поставить постройку, протянуть конвейер (зажать и тянуть), выбрать здание'],
-  ['ПКМ (зажать)', 'Двигать камеру'],
-  ['Колесо мыши', 'Приближение и отдаление'],
-  ['WASD / стрелки', 'Двигать камеру'],
-  ['B или Tab', 'Меню построек'],
-  ['Q', 'Режим конвейера'],
-  ['E', 'Режим удаления'],
-  ['R', 'Повернуть постройку (в обычном режиме — ленту под курсором)'],
-  ['U', 'Дерево навыков (улучшения)'],
-  ['J', 'Справочник рецептов'],
-  ['P', 'Пауза'],
-  ['Esc', 'Закрыть окно → выйти из режима → пауза'],
-  ['F1', 'Отладочная панель'],
-];
 
 export class PauseScene extends Phaser.Scene {
   /** Фильтры размытия на камерах игры и HUD — снимаем их при выходе из паузы. */
@@ -144,20 +128,13 @@ export class PauseScene extends Phaser.Scene {
 
   /** Список управления: клавиша слева, действие справа. */
   private buildControls(w: number, h: number): void {
-    const rowH = 28;
-    const panelH = 76 + CONTROLS.length * rowH + BUTTON_H + 30;
+    const panelH = 76 + CONTROLS.length * CONTROLS_ROW_H + BUTTON_H + 30;
     const x = Math.round(w / 2 - CONTROLS_W / 2);
     const y = Math.round(h / 2 - panelH / 2);
     const panel = makePanel(this, CONTROLS_W, panelH, 0.97).setPosition(x, y).setStrokeStyle(2, COLORS.accent);
     const title = this.add.text(w / 2, y + 36, 'Управление', textStyle(26, COLORS.accentText, true)).setOrigin(0.5);
     this.objects.push(panel, title);
-    CONTROLS.forEach(([key, action], i) => {
-      const ry = y + 70 + i * rowH;
-      this.objects.push(
-        this.add.text(x + 24, ry, key, textStyle(15, COLORS.accentText, true)),
-        this.add.text(x + 180, ry, action, { ...textStyle(14, COLORS.text), wordWrap: { width: CONTROLS_W - 200 } }),
-      );
-    });
+    this.objects.push(...addControlsList(this, x + 24, y + 70, CONTROLS_W - 44));
     const back = makeButton(this, 'Назад (Esc)', 160, BUTTON_H, () => this.showView('main'), 15);
     back.container.setPosition(Math.round(w / 2 - 80), y + panelH - BUTTON_H - 16);
     this.objects.push(back.container);

@@ -57,6 +57,60 @@ export function popOut(scene: Phaser.Scene, target: Phaser.GameObjects.Container
   });
 }
 
+/** Ползунок: высота полосы, радиус ручки и высота области, за которую можно схватить, px. */
+const SLIDER_TRACK_H = 8;
+const SLIDER_KNOB_R = 9;
+const SLIDER_HIT_H = 26;
+
+/**
+ * Ползунок значения от 0 до 1. Координаты — левый край полосы по центру по высоте.
+ * onChange вызывается при каждом сдвиге, onRelease — когда кнопку мыши отпустили.
+ */
+export function makeSlider(
+  scene: Phaser.Scene, w: number, value: number, onChange: (v: number) => void, onRelease?: () => void,
+): Phaser.GameObjects.Container {
+  const track = scene.add.rectangle(0, 0, w, SLIDER_TRACK_H, 0x000000, 0.5).setOrigin(0, 0.5);
+  track.setRounded(SLIDER_TRACK_H / 2);
+  const fill = scene.add.rectangle(0, 0, w, SLIDER_TRACK_H, COLORS.accent).setOrigin(0, 0.5);
+  fill.setRounded(SLIDER_TRACK_H / 2);
+  const knob = scene.add.circle(0, 0, SLIDER_KNOB_R, 0xffffff).setStrokeStyle(2, COLORS.accent);
+  const hit = scene.add.rectangle(-SLIDER_KNOB_R, 0, w + 2 * SLIDER_KNOB_R, SLIDER_HIT_H, 0x000000, 0)
+    .setOrigin(0, 0.5).setInteractive({ useHandCursor: true });
+  const container = scene.add.container(0, 0, [track, fill, knob, hit]);
+
+  const show = (v: number) => {
+    fill.setVisible(v > 0).setSize(Math.max(SLIDER_TRACK_H, w * v), SLIDER_TRACK_H);
+    knob.setX(w * v);
+  };
+  let dragging = false;
+  const setFrom = (pointer: Phaser.Input.Pointer) => {
+    const v = Phaser.Math.Clamp((pointer.x - container.x) / w, 0, 1);
+    show(v);
+    onChange(v);
+  };
+  const move = (pointer: Phaser.Input.Pointer) => {
+    if (dragging) setFrom(pointer);
+  };
+  const up = () => {
+    if (!dragging) return;
+    dragging = false;
+    onRelease?.();
+  };
+  hit.on('pointerdown', (pointer: Phaser.Input.Pointer) => {
+    if (!pointer.leftButtonDown()) return;
+    dragging = true;
+    setFrom(pointer);
+  });
+  scene.input.on('pointermove', move);
+  scene.input.on('pointerup', up);
+  container.once('destroy', () => {
+    scene.input.off('pointermove', move);
+    scene.input.off('pointerup', up);
+  });
+  show(value);
+  return container;
+}
+
 /** Размер иконки на кнопке и отступ от неё до текста, px. Иконки рисуются в `BootScene` (`icon_*`). */
 const BUTTON_ICON_SIZE = 18;
 const BUTTON_ICON_GAP = 8;

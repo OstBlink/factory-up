@@ -1,15 +1,41 @@
-// Простые звуки, сгенерированные через Web Audio API (без звуковых файлов). Есть кнопка «звук вкл/выкл».
+// Простые звуки, сгенерированные через Web Audio API (без звуковых файлов).
+// Настройки: звук вкл/выкл и громкость звуков (0–1), обе запоминаются в localStorage.
 
 const SOUND_KEY = 'factory-game-sound';
+const VOLUME_KEY = 'factory-game-volume';
 
 let ctx: AudioContext | null = null;
 let enabled = readEnabled();
+let volume = readVolume();
 
 function readEnabled(): boolean {
   try {
     return localStorage.getItem(SOUND_KEY) !== 'off';
   } catch {
     return true;
+  }
+}
+
+function readVolume(): number {
+  try {
+    const v = Number(localStorage.getItem(VOLUME_KEY) ?? 1);
+    return Number.isFinite(v) ? Math.min(1, Math.max(0, v)) : 1;
+  } catch {
+    return 1;
+  }
+}
+
+/** Громкость звуков: 0 — тишина, 1 — как задумано. */
+export function getVolume(): number {
+  return volume;
+}
+
+export function setVolume(v: number): void {
+  volume = Math.min(1, Math.max(0, v));
+  try {
+    localStorage.setItem(VOLUME_KEY, String(volume));
+  } catch {
+    // нет доступа к хранилищу — настройка просто не запомнится
   }
 }
 
@@ -28,8 +54,8 @@ export function toggleSound(): boolean {
 }
 
 /** Один короткий тон. delay — задержка в секундах (для арпеджио). */
-function tone(freq: number, duration: number, type: OscillatorType, volume: number, delay = 0): void {
-  if (!enabled) return;
+function tone(freq: number, duration: number, type: OscillatorType, level: number, delay = 0): void {
+  if (!enabled || volume <= 0) return;
   try {
     ctx ??= new AudioContext();
     const t0 = ctx.currentTime + delay;
@@ -38,7 +64,8 @@ function tone(freq: number, duration: number, type: OscillatorType, volume: numb
     osc.type = type;
     osc.frequency.setValueAtTime(freq, t0);
     gain.gain.setValueAtTime(0.0001, t0);
-    gain.gain.exponentialRampToValueAtTime(volume, t0 + 0.01);
+    // Экспоненциальная огибающая не может дойти до нуля — поэтому не ниже 0.0001.
+    gain.gain.exponentialRampToValueAtTime(Math.max(0.0001, level * volume), t0 + 0.01);
     gain.gain.exponentialRampToValueAtTime(0.0001, t0 + duration);
     osc.connect(gain).connect(ctx.destination);
     osc.start(t0);
