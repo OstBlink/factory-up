@@ -383,8 +383,9 @@ export class BootScene extends Phaser.Scene {
             }
           }
         }
+        // Обводка внутри границ препятствия: после сноса она не оставляет полос на соседних клетках.
         g.lineStyle(2, COLORS.rockEdge, 1);
-        g.strokeRoundedRect(px, py, w, h, 8);
+        g.strokeRoundedRect(px + 1, py + 1, w - 2, h - 2, 8);
       }
     }
     // Рамка по краю карты.
