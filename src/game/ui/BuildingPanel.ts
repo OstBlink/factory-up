@@ -87,7 +87,7 @@ export class BuildingPanel {
     this.title.setText(def.name);
     const speed = Math.round(speedMultiplier(world, m.type) * 100);
     const bonus = outputBonus(world, m.type);
-    this.sub.setText(`Скорость ${speed}% · бонус выхода +${bonus} · цикл ${(cycleTime(m) / speedMultiplier(world, m.type)).toFixed(2)} с`);
+    this.sub.setText(`Скорость ${speed}% · бонус выхода +${bonus} · цикл ${(cycleTime(world, m) / speedMultiplier(world, m.type)).toFixed(2)} с`);
 
     this.rows.removeAll(true);
     this.rowTexts = [];

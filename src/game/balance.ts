@@ -151,22 +151,44 @@ export interface BuildingDef {
 }
 
 export const BUILDINGS: Record<BuildingType, BuildingDef> = {
-  drill: { name: 'Бур', size: 3, color: 0x4a3a2a, border: 0xa7834f, unlockLevel: 1, recipeMode: 'drill', hint: 'Ставится на месторождение' },
-  smelter: { name: 'Плавильня', size: 3, color: 0x5a3028, border: 0xc0664c, unlockLevel: 1, recipeMode: 'auto', hint: 'Руда → слиток, камень → кирпич, песок → стекло' },
-  press: { name: 'Пресс', size: 3, color: 0x2c3f52, border: 0x5f8db8, unlockLevel: 3, recipeMode: 'auto', hint: 'Слиток → пластина / провод, пластины → шестерня' },
-  foundry: { name: 'Литейная', size: 5, color: 0x4d3350, border: 0xa06ca6, unlockLevel: 5, recipeMode: 'select', hint: 'Сталь, бронза (2 ингредиента)' },
-  assembler: { name: 'Сборщик', size: 5, color: 0x264a3c, border: 0x4fa07e, unlockLevel: 8, recipeMode: 'select', hint: 'Схема, механизм, линза, армоблок' },
-  fabricator: { name: 'Конструктор', size: 5, color: 0x48441f, border: 0xb0a64a, unlockLevel: 12, recipeMode: 'select', hint: 'Мотор, процессор, каркас, робот' },
+  drill: { name: 'Бур', size: 3, color: 0x4a3a2a, border: 0xa7834f, unlockLevel: 1, recipeMode: 'drill', hint: 'Установи его на месторождение. Начни индустриальную революцию!' },
+  smelter: { name: 'Плавильня', size: 3, color: 0x5a3028, border: 0xc0664c, unlockLevel: 1, recipeMode: 'auto', hint: 'Расплавит всё, что в неё попадет. Получишь ли ты что-то взамен - неизвестно...' },
+  press: { name: 'Пресс', size: 3, color: 0x2c3f52, border: 0x5f8db8, unlockLevel: 3, recipeMode: 'auto', hint: 'Очень плоский юмор.' },
+  foundry: { name: 'Литейная', size: 5, color: 0x4d3350, border: 0xa06ca6, unlockLevel: 5, recipeMode: 'select', hint: 'Отлей новые сплавы, старые уже устарели!' },
+  assembler: { name: 'Сборщик', size: 5, color: 0x264a3c, border: 0x4fa07e, unlockLevel: 8, recipeMode: 'select', hint: 'Соберет даже на парковке!' },
+  fabricator: { name: 'Конструктор', size: 5, color: 0x48441f, border: 0xb0a64a, unlockLevel: 12, recipeMode: 'select', hint: 'Даже ЛЕГО наборы соберет в два счета.' },
   belt: { name: 'Конвейер', size: 1, color: COLORS.beltBase, border: 0x4b515c, unlockLevel: 1, recipeMode: 'none', hint: 'Везёт предметы (Q)' },
-  merger: { name: 'Объединитель', size: 1, color: 0x24456b, border: 0x5b9be0, unlockLevel: 2, recipeMode: 'none', hint: '3 входа → 1 выход, по очереди' },
-  splitter: { name: 'Сплиттер', size: 1, color: 0x6b5424, border: 0xe0b04f, unlockLevel: 3, recipeMode: 'none', hint: '1 вход → налево, вперёд, направо' },
-  bridge: { name: 'Мост', size: 1, color: 0x3a3a4c, border: 0x9a9ac4, unlockLevel: 4, recipeMode: 'none', hint: 'Две ленты пересекаются' },
+  merger: { name: 'Объединитель', size: 1, color: 0x24456b, border: 0x5b9be0, unlockLevel: 2, recipeMode: 'none', hint: 'Дружба всех конвейеров!' },
+  splitter: { name: 'Сплиттер', size: 1, color: 0x6b5424, border: 0xe0b04f, unlockLevel: 3, recipeMode: 'none', hint: 'Разошлись как в море корабли...' },
+  bridge: { name: 'Мост', size: 1, color: 0x3a3a4c, border: 0x9a9ac4, unlockLevel: 4, recipeMode: 'none', hint: 'Кто сказал, что пересекать пути нельзя?' },
 };
 
 /** Порядок пунктов в меню построек. */
 export const BUILD_MENU_ORDER: BuildingType[] = [
   'drill', 'belt', 'smelter', 'merger', 'press', 'splitter', 'bridge', 'foundry', 'assembler', 'fabricator',
 ];
+
+/**
+ * Категории меню построек (по порядку). Сам конвейер в меню не входит — у него своя кнопка (Q).
+ * Tier 1 — простая переработка (рецепт по входу), Tier 2 — сложная (рецепт выбирается кликом).
+ */
+export const BUILD_MENU_CATEGORIES: { title: string; types: BuildingType[] }[] = [
+  { title: 'Конвейер', types: ['merger', 'splitter', 'bridge'] },
+  { title: 'Добывающие устройства', types: ['drill'] },
+  { title: 'Производство Tier 1', types: ['smelter', 'press'] },
+  { title: 'Производство Tier 2', types: ['foundry', 'assembler', 'fabricator'] },
+];
+
+/**
+ * Порты зданий по размеру. Числа — смещения клетки порта от середины стороны (0 — середина).
+ *  out  — выходы на передней стороне; back — входы на задней; side — входы на каждой из боковых.
+ * Здания 3×3: 3 выхода, 5 входов (3 сзади + по одному сбоку). Здания 5×5: 1 выход, 7 входов (3 сзади + по 2 сбоку).
+ * У бура входов нет, только выходы.
+ */
+export const PORT_LAYOUT: Record<number, { out: number[]; back: number[]; side: number[] }> = {
+  3: { out: [-1, 0, 1], back: [-1, 0, 1], side: [0] },
+  5: { out: [0], back: [-1, 0, 1], side: [-1, 1] },
+};
 
 /** Время одного цикла бура, сек (1 руда в секунду). */
 export const DRILL_CYCLE_TIME = 1.0;
@@ -218,6 +240,21 @@ export const RECIPES: Recipe[] = [
 // ---------------------------------------------------------------------------
 // Конвейеры
 // ---------------------------------------------------------------------------
+
+/**
+ * Цвета конвейеров — только пометка для игрока, на логику не влияют. Индекс 0 — стандартный серый.
+ * rail — бортики ленты, chevron — бегущие «галочки».
+ */
+export const BELT_COLORS: { name: string; rail: number; chevron: number }[] = [
+  { name: 'Стандартный', rail: 0x30343c, chevron: 0x4b515c },
+  { name: 'Зелёный', rail: 0x2f7a46, chevron: 0x4caf72 },
+  { name: 'Красный', rail: 0x8a2f2f, chevron: 0xe05252 },
+  { name: 'Синий', rail: 0x2c4f8f, chevron: 0x4f7fdc },
+  { name: 'Фиолетовый', rail: 0x5d3a8f, chevron: 0x9a6ce0 },
+  { name: 'Голубой', rail: 0x2a7389, chevron: 0x5ccfe6 },
+  { name: 'Оранжевый', rail: 0x8f5420, chevron: 0xf59a3a },
+  { name: 'Жёлтый', rail: 0x8a7a22, chevron: 0xf2d34a },
+];
 
 /** Скорость ленты, клеток в секунду. */
 export const BELT_SPEED = 3;
@@ -281,7 +318,9 @@ export const OBSTACLES: { type: 'water' | 'rock'; x: number; y: number; w: numbe
 
 /** Опыт до следующего уровня: round(XP_BASE × XP_GROWTH^(L−1)). */
 export const XP_BASE = 50;
-export const XP_GROWTH = 1.3;
+export const XP_GROWTH = 1.25;
+/** После этого уровня цена уровня больше не растёт: все следующие стоят столько же, сколько этот. */
+export const XP_LEVEL_CAP = 30;
 
 /** Бонус за выполненное задание = GOAL_BONUS_MULT × количество × опыт предмета. */
 export const GOAL_BONUS_MULT = 2;
@@ -289,13 +328,15 @@ export const GOAL_BONUS_MULT = 2;
  * Монеты за задание = (глубина предмета) × GOAL_MONEY_BASE. Глубина — тир предмета + 1
  * (руда — 1, слиток — 2, …, робот — 6).
  */
-export const GOAL_MONEY_BASE = 150;
+export const GOAL_MONEY_BASE = 100;
 
 // ---------------------------------------------------------------------------
 // Задания
 // ---------------------------------------------------------------------------
 
 export const FIRST_GOAL: { item: ItemId; amount: number } = { item: 'iron_ore', amount: 5 };
+/** Второе задание тоже фиксированное — на нём обучение показывает плавильню поверх ленты. */
+export const SECOND_GOAL: { item: ItemId; amount: number } = { item: 'iron_ingot', amount: 5 };
 /** Базовое количество предметов в задании по тиру (индекс — тир). */
 export const GOAL_BASE_AMOUNT = [10, 10, 8, 5, 3, 1];
 /** Рост количества с уровнем: × (1 + GOAL_AMOUNT_GROWTH × (уровень − 1)). */
@@ -308,34 +349,60 @@ export const GOAL_TIER_PREV_CHANCE = 0.3;
  * игра может ходить по кругу среди знакомых предметов и не открывать новые ветки (медь, уголь, песок).
  */
 export const GOAL_NEW_ITEM_CHANCE = 0.6;
+/**
+ * Сколько последних заданий не повторяется (если есть из чего выбрать). Без этого, когда всё уже
+ * знакомо, задания крутятся среди старших предметов: робот через раз, между ними каркас и мотор.
+ */
+export const GOAL_REPEAT_MEMORY = 6;
 
 // ---------------------------------------------------------------------------
 // Улучшения
 // ---------------------------------------------------------------------------
 
-/** Сколько карточек показывается при повышении уровня. */
-export const UPGRADE_CHOICES = 4;
-/** Эффект одного стака. */
-export const UPGRADE_SPEED_STEP = 0.15; // +15% к скорости здания
-export const UPGRADE_OUTPUT_STEP = 1; // +1 предмет за цикл
-export const UPGRADE_BELT_SPEED_STEP = 0.15; // +15% к скорости лент
-export const UPGRADE_BELT_CAPACITY_STEP = 1; // +1 предмет на клетку ленты
-export const UPGRADE_XP_STEP = 0.1; // +10% ко всему опыту
 /**
- * Автоулучшения: улучшение, взятое на столько раз больше самого отстающего, блокируется,
- * пока остальные его не догонят (иначе случайный выбор мог бы раз за разом качать одно и то же).
+ * Дерево навыков: за уровни даются очки навыков, на них покупаются секции улучшений.
+ * Обычный уровень — SKILL_POINTS_PER_LEVEL очко, уровень на 5 (5, 15, 25…) — SKILL_POINTS_LEVEL_5,
+ * уровень, кратный 10 (10, 20, 30…), — SKILL_POINTS_LEVEL_10.
  */
-export const AUTO_UPGRADE_MAX_LEAD = 3;
-/** Веса выпадения карточек. */
-export const UPGRADE_WEIGHTS = {
-  speed: 3,
-  beltSpeed: 3,
-  output: 1,
-  drillOutput: 1,
-  demolish: 2,
-  beltCapacity: 2,
-  xp: 2,
+export const SKILL_POINTS_PER_LEVEL = 1;
+export const SKILL_POINTS_LEVEL_5 = 2;
+export const SKILL_POINTS_LEVEL_10 = 3;
+
+/** Эффект одной секции улучшения. */
+export const UPGRADE_SPEED_STEP = 0.25; // +25% к скорости здания
+export const UPGRADE_OUTPUT_STEP = 1; // +1 предмет за цикл
+export const UPGRADE_BELT_SPEED_STEP = 0.25; // +25% к скорости лент
+export const UPGRADE_BELT_CAPACITY_STEP = 1; // +1 предмет на клетку ленты
+export const UPGRADE_XP_STEP = 0.25; // +25% ко всему опыту
+
+/** Сколько секций у каждого улучшения (потолок прокачки). */
+export const UPGRADE_MAX = {
+  /** Скорость зданий и лент: 100% + 16 × 25% = 500%. */
+  speed: 16,
+  /** Предметов за цикл: 1 + 5 = 6. Лента: 2 + 5 = 7 предметов на клетке. */
+  output: 5,
+  /** Опыт: 100% + 8 × 25% = 300%. */
+  xp: 8,
+  /** Снос: модификатор 100 → 50 (5 секций по DEMOLISH_UPGRADE_STEP). */
+  demolish: 5,
 };
+
+/** Цена одной секции в очках навыков. */
+export const UPGRADE_COST = {
+  speed: 1,
+  output: 3,
+  xp: 2,
+  demolish: 3,
+  legendary: 10,
+};
+
+/** Легендарный навык «Археолог»: шанс найти артефакт с каждой добытой руды и его награда (доля цены уровня). */
+export const ARTIFACT_CHANCE = 0.001;
+export const ARTIFACT_XP_SHARE = 0.25;
+/** «Временная стабилизация»: базовое время цикла любого здания, сек. */
+export const STABILIZED_CYCLE_TIME = 1;
+/** «Опытный строитель»: во сколько раз больше очков навыков за уровень. */
+export const EXPERIENCED_BUILDER_MULT = 3;
 
 // ---------------------------------------------------------------------------
 // Сохранения и обучение
@@ -345,8 +412,10 @@ export const SAVE_KEY = 'factory-game-save';
 export const SAVE_VERSION = 1;
 /** Автосохранение, сек. */
 export const AUTOSAVE_INTERVAL = 10;
-/** Сколько секунд висит финальная подсказка обучения. */
-export const TUTORIAL_LAST_HINT_TIME = 7;
+/** Сколько секунд висят поясняющие шаги обучения, которые не требуют действия игрока. */
+export const TUTORIAL_LAST_HINT_TIME = 8;
+/** Сколько секунд висит шаг обучения «управление — в меню паузы», если игрок его не открыл. */
+export const TUTORIAL_CONTROLS_TIME = 15;
 /** Сколько секунд лента должна простоять у входа здания, прежде чем появится предупреждение о заторе. */
 export const JAM_WARNING_TIME = 4;
 
@@ -362,7 +431,7 @@ export const PHASE2_LEVEL = 6;
 /** Во сколько раз в фазе 2 ускоряется всё: здания (включая буры) и конвейеры. */
 export const PHASE2_SPEED_MULT = 2;
 /** Во сколько раз дороже уровни в фазе 2: ускорение ×2 иначе слишком быстро разгоняет прогресс. */
-export const PHASE2_XP_COST_MULT = 2;
+export const PHASE2_XP_COST_MULT = 1;
 
 // ---------------------------------------------------------------------------
 // Снос препятствий за монеты
@@ -371,6 +440,6 @@ export const PHASE2_XP_COST_MULT = 2;
 /** Цена сноса = число клеток препятствия × модификатор. Модификатор без улучшений. */
 export const DEMOLISH_COST_BASE = 100;
 /** На сколько каждое улучшение «Дешёвый снос» уменьшает модификатор. */
-export const DEMOLISH_UPGRADE_STEP = 5;
+export const DEMOLISH_UPGRADE_STEP = 10;
 /** Минимальный модификатор: дешевле снос не становится. */
 export const DEMOLISH_COST_MIN = 50;

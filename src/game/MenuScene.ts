@@ -3,6 +3,7 @@
 
 import Phaser from 'phaser';
 import { CELL, COLORS, ITEMS } from './balance';
+import { beltTexture } from './BootScene';
 import { clearSave, hasSave } from './sim/Save';
 import type { ItemId } from './sim/types';
 import { Sound } from './Sound';
@@ -69,7 +70,7 @@ export class MenuScene extends Phaser.Scene {
     const rowYs = [0.16, 0.3, 0.72, 0.86].map((f) => Math.floor((h * f) / CELL) * CELL + CELL / 2);
     rowYs.forEach((y, r) => {
       for (let x = CELL / 2; x < w + CELL; x += CELL) {
-        this.bg.push(this.add.image(x, y, 'belt0').setAngle(r % 2 === 0 ? 90 : 270).setAlpha(0.5));
+        this.bg.push(this.add.image(x, y, beltTexture('straight', 0, 0)).setAngle(r % 2 === 0 ? 90 : 270).setAlpha(0.5));
       }
       const row: BgRow = { y, speed: (r % 2 === 0 ? 1 : -1) * (60 + r * 12), items: [] };
       for (let x = 0; x < w + CELL; x += CELL * (1.5 + (r % 3))) {

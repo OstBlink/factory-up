@@ -78,6 +78,8 @@ export interface Machine {
   busy: boolean;
   /** Прогресс цикла 0..1. */
   progress: number;
+  /** С какого выхода начать раздачу в следующий раз (выходов может быть несколько — раздаём по кругу). */
+  nextOut: number;
 }
 
 export interface Belt {
@@ -86,6 +88,8 @@ export interface Belt {
   x: number;
   y: number;
   dir: Dir;
+  /** Цвет ленты (индекс в BELT_COLORS) — только пометка для игрока. */
+  color: number;
   /** Предметы по порядку: первый — ближе всех к выходу. */
   items: MovingItem[];
 }
@@ -145,8 +149,9 @@ export interface Goal {
 export type GameEvent =
   | { type: 'xp'; amount: number }
   | { type: 'goalDone'; item: ItemId; amount: number; bonus: number; sec: number; money: number }
-  | { type: 'levelUp'; level: number }
-  | { type: 'autoUpgrade'; id: string }
+  | { type: 'levelUp'; level: number; points: number }
+  /** Легендарный навык «Археолог»: бур нашёл артефакт. */
+  | { type: 'artifact'; xp: number }
   | { type: 'unlock'; types: BuildingType[] }
   | { type: 'tutorial'; step: number }
   | { type: 'phase'; phase: number; level: number }

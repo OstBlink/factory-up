@@ -5,18 +5,18 @@ import {
   BASE_SIZE, BASE_X, BASE_Y, BUILDINGS, DEPOSITS, DEPOSIT_SIZE, MAP_H, MAP_W, OBSTACLES, TICKS_PER_SECOND,
 } from '../balance';
 import { advanceLane, forEachItemIn, placeItems } from './Belts';
-import { getRecipe, outputTarget, updateMachine } from './Buildings';
+import { removeChain } from './BeltChain';
+import { getRecipe, outputPorts, outsidePort, updateMachine } from './Buildings';
 import { countDelivery, firstGoal, learnGoalItem } from './Goals';
 import { updateJams } from './Jams';
 import type { JamState } from './Jams';
 import { updateBridge, updateMerger, updateSplitter } from './Logistics';
 import { checkPlaceOverBelts } from './OverBelts';
-import {
-  addXp, applyUpgrade, autoUpgradeAll, beltCapacity, beltSpeed, checkPhase, demolishModifier, isUnlocked, rollUpgradeChoices,
-} from './Progression';
+import { addXp, beltCapacity, beltSpeed, buyUpgrade, checkPhase, demolishModifier, isUnlocked } from './Progression';
+import { TUTORIAL, updateTutorial } from './Tutorial';
 import { DX, DY, isMachineType, opposite, turnLeft, turnRight } from './types';
 import type {
-  Belt, BuildingType, Cell, Dir, Entity, GameEvent, Goal, ItemId, MovingItem, PlaceCheck,
+  Belt, Bridge, BuildingType, Cell, Dir, Entity, GameEvent, Goal, ItemId, MovingItem, PlaceCheck,
 } from './types';
 
 /** Тип клетки рельефа. */
@@ -28,23 +28,24 @@ export class World {
   // --- прогресс игрока ---
   level = 1;
   xp = 0;
-  /** Сколько раз взято каждое улучшение. */
+  /** Сколько секций куплено у каждого улучшения дерева навыков. */
   upgrades: Record<string, number> = {};
-  /** Сколько выборов улучшений ещё не сделано (игрок делает их, когда захочет, кнопкой «Улучшения»). */
-  pendingLevelUps = 0;
-  upgradeChoices: string[] | null = null;
-  /** Открыто окно выбора улучшений — пока оно открыто, симуляция на паузе. Не сохраняется. */
+  /** Очки навыков: даются за уровни, тратятся в дереве навыков (кнопка «Улучшения»). */
+  skillPoints = 0;
+  /** Открыто дерево навыков — пока оно открыто, игра идёт, но клавиши и клики по карте не работают. Не сохраняется. */
   upgradeMenuOpen = false;
-  /** Улучшения выбираются сами (настройка игрока, её задаёт интерфейс). Не сохраняется. */
-  autoUpgrade = false;
   goal: Goal = firstGoal();
+  /** Сколько заданий выполнено (второе задание фиксированное — для обучения). */
+  goalsDone = 0;
+  /** Последние выданные задания (не больше GOAL_REPEAT_MEMORY) — их стараемся не повторять. Не сохраняется. */
+  readonly recentGoals: ItemId[] = [];
   /** Предметы, которые игрок уже встречал в заданиях (с цепочками) — от них зависит следующее задание. */
   readonly knownItems = new Set<ItemId>();
   /** Монеты за задания — тратятся на снос препятствий. */
   money = 0;
   /** Препятствий не осталось: монеты превращены в опыт, задания дают опыт вместо монет. */
   currencyRetired = false;
-  /** Шаг обучения: 0 — поставь бур, 1 — протяни ленту, 2 — финальная подсказка, 3 — пройдено. */
+  /** Шаг обучения (см. TUTORIAL в Tutorial.ts). */
   tutorial = 0;
   /** Игровое время в секундах: растёт только во время тиков, поэтому пауза его не двигает. */
   playTime = 0;
@@ -154,18 +155,14 @@ export class World {
     return this.nextItemId++;
   }
 
-  isPaused(): boolean {
-    return this.upgradeMenuOpen;
-  }
-
   // ---------------------------------------------------------------------------
   // Тик симуляции
   // ---------------------------------------------------------------------------
 
   update(): void {
-    if (this.isPaused()) return;
     this.playTime += 1 / TICKS_PER_SECOND;
     checkPhase(this);
+    updateTutorial(this);
     if (this.orderDirty) this.rebuildOrder();
 
     // Запоминаем, где предметы были до тика, — рендер плавно ведёт их к новым позициям.
@@ -207,7 +204,7 @@ export class World {
   /** Предмет пришёл на базу. */
   deliver(item: ItemId): void {
     countDelivery(this, item);
-    if (this.tutorial === 1) this.setTutorial(2);
+    if (this.tutorial === TUTORIAL.belt) this.setTutorial(TUTORIAL.firstGoal);
   }
 
   setTutorial(step: number): void {
@@ -264,9 +261,9 @@ export class World {
         kind: 'machine', id, type, x, y, size: BUILDINGS[type].size, dir,
         recipe: null, cycleRecipe: null,
         ore: type === 'drill' && index >= 0 ? DEPOSITS[index].ore : null,
-        inBuf: {}, outBuf: [], busy: false, progress: 0,
+        inBuf: {}, outBuf: [], busy: false, progress: 0, nextOut: 0,
       };
-      if (type === 'drill' && e.ore === 'iron_ore' && this.tutorial === 0) this.setTutorial(1);
+      if (type === 'drill' && e.ore === 'iron_ore' && this.tutorial === TUTORIAL.drill) this.setTutorial(TUTORIAL.belt);
     } else if (type === 'merger') {
       e = { kind: 'merger', id, x, y, dir, slots: [null, null, null, null], items: [], next: 0 };
     } else if (type === 'splitter') {
@@ -278,12 +275,13 @@ export class World {
     return check;
   }
 
-  /** Ставит ленту. Если лента уже есть — меняет её направление (предметы остаются). */
-  placeBelt(x: number, y: number, dir: Dir): PlaceCheck {
+  /** Ставит ленту цвета color. Если лента уже есть — меняет её направление и цвет (предметы остаются). */
+  placeBelt(x: number, y: number, dir: Dir, color = 0): PlaceCheck {
     const cell = this.cellAt(x, y);
     if (cell !== null && cell !== 'base' && cell.kind === 'belt') {
-      if (cell.dir !== dir) {
+      if (cell.dir !== dir || cell.color !== color) {
         cell.dir = dir;
+        cell.color = color;
         for (const mi of cell.items) if (mi.from === dir) mi.from = opposite(dir);
         this.changed();
       }
@@ -291,8 +289,41 @@ export class World {
     }
     const check = this.checkPlace('belt', x, y);
     if (!check.ok) return check;
-    this.addEntity({ kind: 'belt', id: this.nextId++, x, y, dir, items: [] });
+    this.addEntity({ kind: 'belt', id: this.nextId++, x, y, dir, color, items: [] });
     return check;
+  }
+
+  /** Перекрашивает ленту, не трогая её направление и предметы. Возвращает false, если ленты нет или цвет тот же. */
+  recolorBelt(x: number, y: number, color: number): boolean {
+    const cell = this.cellAt(x, y);
+    if (cell === null || cell === 'base' || cell.kind !== 'belt' || cell.color === color) return false;
+    cell.color = color;
+    this.changed();
+    return true;
+  }
+
+  /**
+   * Мост вместо ленты (новая лента пересекает старую): предметы старой ленты переезжают на мост
+   * и едут дальше в том же направлении.
+   */
+  placeBridgeOver(x: number, y: number, dir: Dir): PlaceCheck {
+    const cell = this.cellAt(x, y);
+    if (cell === null || cell === 'base' || cell.kind !== 'belt') return { ok: false, reason: 'Здесь нет конвейера' };
+    if (!isUnlocked(this, 'bridge')) return { ok: false, reason: `Мост откроется на уровне ${BUILDINGS.bridge.unlockLevel}` };
+    const bridge: Bridge = { kind: 'bridge', id: this.nextId++, x, y, dir, h: [], v: [] };
+    for (const mi of cell.items) {
+      mi.from = opposite(cell.dir);
+      mi.out = cell.dir;
+      (cell.dir === 1 || cell.dir === 3 ? bridge.h : bridge.v).push(mi);
+    }
+    this.remove(x, y);
+    this.addEntity(bridge);
+    return { ok: true, reason: '' };
+  }
+
+  /** Быстрое удаление: вся цепочка лент от начала до конца (см. BeltChain.ts). Возвращает, сколько клеток убрано. */
+  removeBeltChain(x: number, y: number): number {
+    return removeChain(this, x, y);
   }
 
   /**
@@ -371,18 +402,9 @@ export class World {
     this.changed();
   }
 
-  /** Игрок выбрал карточку улучшения. */
-  chooseUpgrade(upgradeId: string): void {
-    if (!this.upgradeChoices || !this.upgradeChoices.includes(upgradeId)) return;
-    applyUpgrade(this, upgradeId);
-    this.pendingLevelUps = Math.max(0, this.pendingLevelUps - 1);
-    this.upgradeChoices = this.pendingLevelUps > 0 ? rollUpgradeChoices(this) : null;
-  }
-
-  /** Включить или выключить автоулучшения. При включении накопленные выборы делаются сразу. */
-  setAutoUpgrade(on: boolean): void {
-    this.autoUpgrade = on;
-    if (on) autoUpgradeAll(this);
+  /** Игрок покупает секцию улучшения в дереве навыков. */
+  buyUpgrade(upgradeId: string): boolean {
+    return buyUpgrade(this, upgradeId);
   }
 
   // ---------------------------------------------------------------------------
@@ -440,7 +462,7 @@ function downstreamCells(e: Entity): { x: number; y: number }[] {
   const at = (d: Dir) => ({ x: e.x + DX[d], y: e.y + DY[d] });
   switch (e.kind) {
     case 'machine':
-      return [outputTarget(e)];
+      return outputPorts(e).map(outsidePort);
     case 'belt':
     case 'merger':
       return [at(e.dir)];

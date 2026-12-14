@@ -4,7 +4,7 @@
 
 import {
   DEPOSITS, FIRST_GOAL, GOAL_AMOUNT_GROWTH, GOAL_BASE_AMOUNT, GOAL_BONUS_MULT, GOAL_MONEY_BASE, GOAL_NEW_ITEM_CHANCE,
-  GOAL_TIER_PREV_CHANCE,
+  GOAL_REPEAT_MEMORY, GOAL_TIER_PREV_CHANCE, SECOND_GOAL,
   GOAL_TIER_TOP_CHANCE, ITEMS, RECIPES,
 } from '../balance';
 import type { Recipe } from '../balance';
@@ -73,6 +73,12 @@ function isGoalReady(world: World, item: ItemId): boolean {
 }
 
 export function nextGoal(world: World): Goal {
+  // Второе задание всегда на слитки: на нём обучение показывает плавильню поверх ленты.
+  if (world.goalsDone === 1) {
+    learnGoalItem(world, SECOND_GOAL.item);
+    rememberGoal(world, SECOND_GOAL.item);
+    return { item: SECOND_GOAL.item, amount: SECOND_GOAL.amount, delivered: 0, startedAt: world.playTime };
+  }
   // Только то, что можно произвести и что не сложнее «один шаг от знакомого».
   const ready = producibleItems(world).filter((i) => isGoalReady(world, i));
   // Чаще — что-то новое, иначе игра ходит по кругу среди знакомых предметов.
@@ -82,15 +88,31 @@ export function nextGoal(world: World): Goal {
   const maxTier = Math.max(...items.map((i) => ITEMS[i].tier));
   const tier = rollTier(maxTier);
 
-  // Один и тот же предмет не выпадает два раза подряд.
-  let candidates = items.filter((i) => ITEMS[i].tier === tier && i !== world.goal.item);
-  if (candidates.length === 0) candidates = items.filter((i) => i !== world.goal.item);
-  if (candidates.length === 0) candidates = items;
-
+  const candidates = pickCandidates(world, items, tier);
   const item = candidates[Math.floor(Math.random() * candidates.length)];
-  const t = ITEMS[item].tier;
+  rememberGoal(world, item);
   learnGoalItem(world, item);
-  return { item, amount: goalAmount(t, world.level), delivered: 0, startedAt: world.playTime };
+  return { item, amount: goalAmount(ITEMS[item].tier, world.level), delivered: 0, startedAt: world.playTime };
+}
+
+/**
+ * Кандидаты на задание: предметы выбранного тира, которых не было в последних заданиях.
+ * Если все такие недавно были — берём тир ниже, и так до сырья.
+ * Если повторов не избежать — хотя бы не тот же предмет, что сейчас.
+ */
+function pickCandidates(world: World, items: ItemId[], tier: number): ItemId[] {
+  const isRecent = (i: ItemId): boolean => i === world.goal.item || world.recentGoals.includes(i);
+  for (let t = tier; t >= 0; t--) {
+    const candidates = items.filter((i) => ITEMS[i].tier === t && !isRecent(i));
+    if (candidates.length > 0) return candidates;
+  }
+  const notCurrent = items.filter((i) => i !== world.goal.item);
+  return notCurrent.length > 0 ? notCurrent : items;
+}
+
+function rememberGoal(world: World, item: ItemId): void {
+  world.recentGoals.push(item);
+  if (world.recentGoals.length > GOAL_REPEAT_MEMORY) world.recentGoals.shift();
 }
 
 /** Учёт доставки предмета на базу: опыт за предмет и прогресс задания. */
@@ -114,6 +136,7 @@ export function countDelivery(world: World, item: ItemId): void {
     money: world.currencyRetired ? 0 : money,
   });
   addXp(world, bonus);
+  world.goalsDone += 1;
   world.goal = nextGoal(world);
 }
 

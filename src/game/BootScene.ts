@@ -3,7 +3,7 @@
 
 import Phaser from 'phaser';
 import {
-  BASE_SIZE, BUILDINGS, CELL, COLORS, DEPOSITS, DEPOSIT_SIZE, ITEMS, MAP_H, MAP_W, OBSTACLES,
+  BASE_SIZE, BELT_COLORS, BUILDINGS, CELL, COLORS, DEPOSITS, DEPOSIT_SIZE, ITEMS, MAP_H, MAP_W, OBSTACLES,
 } from './balance';
 import { MACHINE_TYPES } from './sim/types';
 import type { ItemId } from './sim/types';
@@ -12,6 +12,14 @@ import type { ItemId } from './sim/types';
 export const ITEM_TEX = 20;
 /** Кадров анимации ленты (шевроны сдвигаются на 2 px за кадр). */
 export const BELT_FRAMES = 8;
+/** Размер текстуры иконки кнопки (рисуется вдвое крупнее, чем показывается, — для чёткости). */
+const ICON_TEX = 36;
+
+/** Ключ текстуры ленты: форма (прямая или уголок), цвет (индекс в BELT_COLORS) и кадр анимации. */
+export function beltTexture(shape: 'straight' | 'left' | 'right', color: number, frame: number): string {
+  const prefix = shape === 'straight' ? 'belt' : shape === 'left' ? 'beltL' : 'beltR';
+  return `${prefix}${color}_${frame}`;
+}
 
 /** Смешивает два цвета: t = 0 — первый, t = 1 — второй. */
 export function mixColor(a: number, b: number, t: number): number {
@@ -61,6 +69,7 @@ export class BootScene extends Phaser.Scene {
     this.makeLogisticTextures(g);
     this.makeMachineTextures(g);
     this.makeMiscTextures(g);
+    this.makeIconTextures(g);
     this.makeTerrainTexture(g);
     g.destroy();
     this.scene.start('MenuScene');
@@ -117,30 +126,35 @@ export class BootScene extends Phaser.Scene {
     }
   }
 
-  /** Лента «смотрит» вверх; кадр k сдвигает шевроны вверх на 2k px. Поворот делает отрисовка. */
+  /**
+   * Лента «смотрит» вверх; кадр k сдвигает шевроны вверх на 2k px. Поворот делает отрисовка.
+   * Для каждого цвета из BELT_COLORS свой набор: belt<цвет>_<кадр>, beltL…, beltR… (см. beltTexture).
+   */
   private makeBeltTextures(g: Phaser.GameObjects.Graphics): void {
     const period = CELL / 2;
-    for (let k = 0; k < BELT_FRAMES; k++) {
-      g.clear();
-      g.fillStyle(COLORS.beltBase, 1);
-      g.fillRect(3, 0, CELL - 6, CELL);
-      g.fillStyle(0x30343c, 1);
-      g.fillRect(3, 0, 2, CELL);
-      g.fillRect(CELL - 5, 0, 2, CELL);
-      g.lineStyle(2, COLORS.beltChevron, 1);
-      for (let j = -1; j <= 2; j++) {
-        const y = j * period - k * (period / BELT_FRAMES) + period;
-        g.lineBetween(10, y + 5, 16, y);
-        g.lineBetween(16, y, 22, y + 5);
-      }
-      g.generateTexture(`belt${k}`, CELL, CELL);
+    BELT_COLORS.forEach((color, c) => {
+      for (let k = 0; k < BELT_FRAMES; k++) {
+        g.clear();
+        g.fillStyle(COLORS.beltBase, 1);
+        g.fillRect(3, 0, CELL - 6, CELL);
+        g.fillStyle(color.rail, 1);
+        g.fillRect(3, 0, 2, CELL);
+        g.fillRect(CELL - 5, 0, 2, CELL);
+        g.lineStyle(2, color.chevron, 1);
+        for (let j = -1; j <= 2; j++) {
+          const y = j * period - k * (period / BELT_FRAMES) + period;
+          g.lineBetween(10, y + 5, 16, y);
+          g.lineBetween(16, y, 22, y + 5);
+        }
+        g.generateTexture(beltTexture('straight', c, k), CELL, CELL);
 
-      // Уголки: вход с левого бока (beltL) и с правого (beltR), выход вверх.
-      this.drawBeltCorner(g, k, false);
-      g.generateTexture(`beltL${k}`, CELL, CELL);
-      this.drawBeltCorner(g, k, true);
-      g.generateTexture(`beltR${k}`, CELL, CELL);
-    }
+        // Уголки: вход с левого бока (beltL) и с правого (beltR), выход вверх.
+        this.drawBeltCorner(g, k, false, color);
+        g.generateTexture(beltTexture('left', c, k), CELL, CELL);
+        this.drawBeltCorner(g, k, true, color);
+        g.generateTexture(beltTexture('right', c, k), CELL, CELL);
+      }
+    });
   }
 
   /**
@@ -148,7 +162,7 @@ export class BootScene extends Phaser.Scene {
    * mirror — отражение по горизонтали (вход справа). Шевроны стоят на тех же долях пути,
    * что и у прямой ленты, поэтому на стыках анимация не «прыгает».
    */
-  private drawBeltCorner(g: Phaser.GameObjects.Graphics, frame: number, mirror: boolean): void {
+  private drawBeltCorner(g: Phaser.GameObjects.Graphics, frame: number, mirror: boolean, color: { rail: number; chevron: number }): void {
     const mx = (x: number) => (mirror ? CELL - x : x);
     // Точка на дуге радиуса r; angle = π/2 — левый край клетки (вход), 0 — верхний край (выход).
     const at = (r: number, angle: number) => new Phaser.Math.Vector2(mx(r * Math.cos(angle)), r * Math.sin(angle));
@@ -161,11 +175,11 @@ export class BootScene extends Phaser.Scene {
     g.clear();
     g.fillStyle(COLORS.beltBase, 1);
     g.fillPoints([...arc(CELL - 3), ...arc(3).reverse()], true);
-    g.lineStyle(2, 0x30343c, 1);
+    g.lineStyle(2, color.rail, 1);
     g.strokePoints(arc(4));
     g.strokePoints(arc(CELL - 4));
 
-    g.lineStyle(2, COLORS.beltChevron, 1);
+    g.lineStyle(2, color.chevron, 1);
     const r = CELL / 2;
     for (let j = -1; j <= 2; j++) {
       const u = j / 2 + frame / (2 * BELT_FRAMES); // доля пройденного пути, как у прямой ленты
@@ -274,6 +288,71 @@ export class BootScene extends Phaser.Scene {
     g.lineStyle(3, COLORS.baseBorder, 0.8);
     g.strokeCircle(s / 2, s / 2, 46);
     g.generateTexture('base', s, s);
+  }
+
+  /**
+   * Иконки кнопок HUD: белые, красятся тинтом. Рисуются сами, а не символами шрифта,
+   * чтобы выглядеть одинаково в любом браузере и системе.
+   */
+  private makeIconTextures(g: Phaser.GameObjects.Graphics): void {
+    const S = ICON_TEX;
+    const draw = (key: string, paint: () => void) => {
+      g.clear();
+      g.fillStyle(0xffffff, 1);
+      g.lineStyle(5, 0xffffff, 1);
+      paint();
+      g.generateTexture(key, S, S);
+    };
+    // Постройки: четыре квадрата.
+    draw('icon_build', () => {
+      for (const [x, y] of [[4, 4], [20, 4], [4, 20], [20, 20]]) g.fillRoundedRect(x, y, 12, 12, 2);
+    });
+    // Конвейер: стрелка вправо.
+    draw('icon_belt', () => {
+      g.fillRect(3, 14, 18, 8);
+      g.fillTriangle(19, 5, 33, 18, 19, 31);
+    });
+    // Удаление: крест.
+    draw('icon_delete', () => {
+      g.lineStyle(6, 0xffffff, 1);
+      g.lineBetween(7, 7, 29, 29);
+      g.lineBetween(29, 7, 7, 29);
+    });
+    // Рецепты: три строки списка.
+    draw('icon_recipes', () => {
+      for (const y of [6, 15, 24]) g.fillRoundedRect(4, y, 28, 6, 2);
+    });
+    // Поворот: дуга по часовой стрелке с наконечником.
+    draw('icon_rotate', () => {
+      const r = 11;
+      const end = Phaser.Math.DegToRad(240);
+      g.beginPath();
+      g.arc(18, 18, r, Phaser.Math.DegToRad(-60), end, false);
+      g.strokePath();
+      const px = 18 + r * Math.cos(end);
+      const py = 18 + r * Math.sin(end);
+      const tx = -Math.sin(end); // касательная по ходу дуги
+      const ty = Math.cos(end);
+      const nx = Math.cos(end); // нормаль наружу
+      const ny = Math.sin(end);
+      g.fillTriangle(px + tx * 8, py + ty * 8, px + nx * 7 - tx * 2, py + ny * 7 - ty * 2, px - nx * 7 - tx * 2, py - ny * 7 - ty * 2);
+    });
+    // Цвет: круглый образец.
+    draw('icon_color', () => g.fillCircle(18, 18, 14));
+    // Переключатель: пустой и отмеченный квадрат.
+    draw('icon_check_off', () => g.strokeRoundedRect(5, 5, 26, 26, 4));
+    draw('icon_check_on', () => {
+      g.strokeRoundedRect(5, 5, 26, 26, 4);
+      g.lineBetween(10, 18, 16, 24);
+      g.lineBetween(16, 24, 27, 11);
+    });
+    // Пауза: две полосы.
+    draw('icon_pause', () => {
+      g.fillRect(8, 5, 7, 26);
+      g.fillRect(21, 5, 7, 26);
+    });
+    // Улучшения: треугольник вверх.
+    draw('icon_upgrade', () => g.fillTriangle(18, 4, 33, 31, 3, 31));
   }
 
   private makeMiscTextures(g: Phaser.GameObjects.Graphics): void {

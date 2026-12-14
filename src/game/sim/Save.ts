@@ -3,7 +3,8 @@
 
 import { SAVE_KEY, SAVE_VERSION } from '../balance';
 import { learnGoalItem } from './Goals';
-import { rollUpgradeChoices } from './Progression';
+import { clampUpgrades } from './Progression';
+import { TUTORIAL } from './Tutorial';
 import { World } from './World';
 import type { Entity, Goal, ItemId } from './types';
 
@@ -18,8 +19,8 @@ interface SaveData {
   level: number;
   xp: number;
   upgrades: Record<string, number>;
-  pendingLevelUps: number;
-  upgradeChoices: string[] | null;
+  /** Старое: сколько выборов улучшений не сделано (до дерева навыков). Переводится в очки навыков. */
+  pendingLevelUps?: number;
   goal: Goal;
   tutorial: number;
   playTime: number;
@@ -33,7 +34,14 @@ interface SaveData {
   currencyRetired?: boolean;
   knownItems?: ItemId[];
   destroyedObstacles?: number[];
+  skillPoints?: number;
+  goalsDone?: number;
+  /** Версия шагов обучения: в версии 1 шаг 3 означал «обучение пройдено». */
+  tutorialRev?: number;
 }
+
+/** Текущая версия шагов обучения (см. Tutorial.ts). */
+const TUTORIAL_REV = 2;
 
 export function saveGame(world: World, camera: CameraState | null): void {
   const data: SaveData = {
@@ -41,8 +49,6 @@ export function saveGame(world: World, camera: CameraState | null): void {
     level: world.level,
     xp: world.xp,
     upgrades: world.upgrades,
-    pendingLevelUps: world.pendingLevelUps,
-    upgradeChoices: world.upgradeChoices,
     goal: world.goal,
     tutorial: world.tutorial,
     playTime: world.playTime,
@@ -55,6 +61,9 @@ export function saveGame(world: World, camera: CameraState | null): void {
     currencyRetired: world.currencyRetired,
     knownItems: [...world.knownItems],
     destroyedObstacles: [...world.destroyedObstacles],
+    skillPoints: world.skillPoints,
+    goalsDone: world.goalsDone,
+    tutorialRev: TUTORIAL_REV,
   };
   try {
     localStorage.setItem(SAVE_KEY, JSON.stringify(data));
@@ -74,11 +83,17 @@ export function loadGame(): { world: World; camera: CameraState | null } | null 
     world.level = data.level;
     world.xp = data.xp;
     world.upgrades = data.upgrades ?? {};
-    world.pendingLevelUps = data.pendingLevelUps ?? 0;
-    world.upgradeChoices = data.upgradeChoices ?? null;
+    clampUpgrades(world);
+    // До дерева навыков за уровень давался один выбор — несделанные выборы становятся очками.
+    world.skillPoints = data.skillPoints ?? data.pendingLevelUps ?? 0;
     // В старых сохранениях нет startedAt: отсчёт времени на задание начинаем с момента загрузки.
     world.goal = { ...data.goal, startedAt: data.goal.startedAt ?? data.playTime ?? 0 };
     world.tutorial = data.tutorial ?? 0;
+    const oldTutorial = (data.tutorialRev ?? 1) < TUTORIAL_REV;
+    if (oldTutorial && world.tutorial >= 3) world.tutorial = TUTORIAL.done;
+    // В старых сохранениях счётчика заданий нет. Обучение пройдено — обучающее задание давно позади;
+    // не пройдено — игрок ещё в начале, и второе задание должно быть обучающим (слитки).
+    world.goalsDone = data.goalsDone ?? (world.tutorial === TUTORIAL.done ? 99 : 0);
     world.playTime = data.playTime ?? 0;
     world.phase = data.phase ?? 1;
     world.nextId = data.nextId;
@@ -89,13 +104,19 @@ export function loadGame(): { world: World; camera: CameraState | null } | null 
     for (const item of data.knownItems ?? []) world.knownItems.add(item);
     learnGoalItem(world, world.goal.item);
     for (const index of data.destroyedObstacles ?? []) world.clearObstacle(index);
-    for (const e of data.entities) world.addEntity(e);
-    if (world.pendingLevelUps > 0 && !world.upgradeChoices) world.upgradeChoices = rollUpgradeChoices(world);
+    for (const e of data.entities) world.addEntity(upgradeEntity(e));
     return { world, camera: data.camera ?? null };
   } catch (err) {
     console.warn('Сохранение повреждено, начинаем новую игру', err);
     return null;
   }
+}
+
+/** Поля сущностей, появившиеся позже: в старых сохранениях их нет. */
+function upgradeEntity(e: Entity): Entity {
+  if (e.kind === 'machine') e.nextOut ??= 0;
+  if (e.kind === 'belt') e.color ??= 0;
+  return e;
 }
 
 export function hasSave(): boolean {

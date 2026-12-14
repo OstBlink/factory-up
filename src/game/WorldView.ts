@@ -7,11 +7,11 @@ import {
   BASE_SIZE, BASE_X, BASE_Y, BUILDINGS, CELL, COLORS, DEPOSITS, DEPOSIT_SIZE, ITEMS, MAP_H, OBSTACLES,
   PORT_ARROW_BOB_PERIOD, PORT_ARROW_BOB_PX, TUTORIAL_DEPOSIT,
 } from './balance';
-import { BELT_FRAMES, cellHash, mixColor } from './BootScene';
+import { BELT_FRAMES, beltTexture, cellHash, mixColor } from './BootScene';
 import { beltShape } from './sim/Belts';
-import { getRecipe, portCell } from './sim/Buildings';
+import { getRecipe, inputPorts, outputPorts } from './sim/Buildings';
 import { DX, DY, opposite } from './sim/types';
-import type { Dir, Entity, Machine } from './sim/types';
+import type { Dir, Entity, Machine, MachineType } from './sim/types';
 import { TERRAIN_FREE, forEachMovingItem } from './sim/World';
 import type { World } from './sim/World';
 import { textStyle } from './ui/widgets';
@@ -34,9 +34,6 @@ export const DEPTH = {
   effects: 11,
   sign: 12,
 };
-
-/** Префикс текстуры ленты по её форме (кадры анимации: belt0..7, beltL0..7, beltR0..7). */
-export const BELT_TEXTURE = { straight: 'belt', left: 'beltL', right: 'beltR' } as const;
 
 /** Стрелка порта: картинка, её место на краю здания и направление потока (куда «качаться»). */
 export interface PortArrow {
@@ -68,8 +65,8 @@ function centerPx(x: number, y: number, size: number): { x: number; y: number } 
 
 export class WorldView {
   private views = new Map<number, EntityView>();
-  /** Картинки лент и префикс их текстуры (прямая или уголок) — для анимации шевронов. */
-  private beltImages: { img: Phaser.GameObjects.Image; prefix: string }[] = [];
+  /** Картинки лент, их форма (прямая или уголок) и цвет — для анимации шевронов. */
+  private beltImages: { img: Phaser.GameObjects.Image; shape: 'straight' | 'left' | 'right'; color: number }[] = [];
   private beltFrame = -1;
   private itemPool: Phaser.GameObjects.Image[] = [];
   private itemKeys: string[] = [];
@@ -231,9 +228,9 @@ export class WorldView {
     for (const [id, view] of this.views) {
       const e = this.world.entities.get(id);
       if (e?.kind !== 'belt') continue;
-      const prefix = BELT_TEXTURE[beltShape(this.world, e)];
-      view.body.setTexture(`${prefix}${frame}`);
-      this.beltImages.push({ img: view.body, prefix });
+      const shape = beltShape(this.world, e);
+      view.body.setTexture(beltTexture(shape, e.color, frame));
+      this.beltImages.push({ img: view.body, shape, color: e.color });
     }
   }
 
@@ -241,7 +238,7 @@ export class WorldView {
     const s = this.scene;
     if (e.kind !== 'machine') {
       const c = centerPx(e.x, e.y, 1);
-      const key = e.kind === 'belt' ? 'belt0' : e.kind;
+      const key = e.kind === 'belt' ? beltTexture('straight', e.color, 0) : e.kind;
       const img = s.add.image(c.x, c.y, key).setDepth(e.kind === 'belt' ? DEPTH.belts : DEPTH.logistics);
       if (e.kind !== 'bridge') img.setAngle(e.dir * 90);
       return { objects: [img], body: img, dir: e.dir };
@@ -257,7 +254,7 @@ export class WorldView {
 
     const body = s.add.image(c.x, c.y, `bld_${m.type}`).setDepth(DEPTH.machines);
     objects.push(body);
-    const ports = createPortArrows(s, m.x, m.y, m.size, m.dir, m.type !== 'drill', DEPTH.machineUi);
+    const ports = createPortArrows(s, m, DEPTH.machineUi);
     objects.push(...ports.map((p) => p.img));
 
     const label = s.add.text(c.x, m.y * CELL + 15, BUILDINGS[m.type].name, textStyle(m.size > 3 ? 13 : 11, COLORS.text, true))
@@ -317,12 +314,11 @@ export class WorldView {
 
   /** Анимация шевронов: кадр зависит от времени и скорости лент. */
   private updateBelts(time: number): void {
-    if (this.world.isPaused()) return;
     const pxPerFrame = CELL / 2 / BELT_FRAMES;
     const frame = Math.floor(((time / 1000) * this.world.beltSpeed() * CELL) / pxPerFrame) % BELT_FRAMES;
     if (frame === this.beltFrame) return;
     this.beltFrame = frame;
-    for (const b of this.beltImages) b.img.setTexture(`${b.prefix}${frame}`);
+    for (const b of this.beltImages) b.img.setTexture(beltTexture(b.shape, b.color, frame));
   }
 
   private updateMachines(time: number): void {
@@ -463,25 +459,22 @@ export class WorldView {
 }
 
 /**
- * Стрелки портов вокруг здания: на выходе — наружу (оранжевая), на входах — внутрь (зелёная).
+ * Стрелки портов здания: на выходах — наружу (оранжевые), на входах — внутрь (зелёные).
  * Используется и для настоящих зданий, и для «призрака» при постройке.
  */
 export function createPortArrows(
-  scene: Phaser.Scene, x: number, y: number, size: number, dir: Dir, withInputs: boolean, depth: number,
+  scene: Phaser.Scene, m: { x: number; y: number; size: number; dir: Dir; type: MachineType }, depth: number,
 ): PortArrow[] {
-  const arrows: PortArrow[] = [];
-  for (const side of [0, 1, 2, 3] as Dir[]) {
-    const isOut = side === dir;
-    if (!isOut && !withInputs) continue;
-    const p = portCell({ x, y, size }, side);
-    // Стрелка стоит на краю здания посередине стороны.
-    const ax = (p.x + 0.5 + DX[side] * 0.5) * CELL - DX[side] * 6;
-    const ay = (p.y + 0.5 + DY[side] * 0.5) * CELL - DY[side] * 6;
-    const flow = isOut ? side : opposite(side);
-    const img = scene.add.image(ax, ay, isOut ? 'port_out' : 'port_in')
-      .setAngle(flow * 90)
-      .setDepth(depth);
-    arrows.push({ img, baseX: ax, baseY: ay, flow });
-  }
-  return arrows;
+  const ports = [
+    ...outputPorts(m).map((p) => ({ p, isOut: true })),
+    ...inputPorts(m).map((p) => ({ p, isOut: false })),
+  ];
+  return ports.map(({ p, isOut }) => {
+    // Стрелка стоит на краю здания посередине клетки порта.
+    const ax = (p.x + 0.5 + DX[p.side] * 0.5) * CELL - DX[p.side] * 6;
+    const ay = (p.y + 0.5 + DY[p.side] * 0.5) * CELL - DY[p.side] * 6;
+    const flow = isOut ? p.side : opposite(p.side);
+    const img = scene.add.image(ax, ay, isOut ? 'port_out' : 'port_in').setAngle(flow * 90).setDepth(depth);
+    return { img, baseX: ax, baseY: ay, flow };
+  });
 }

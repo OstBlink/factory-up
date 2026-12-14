@@ -1,11 +1,13 @@
-// Прогрессия: опыт за предметы, кривая уровней, открытие зданий по уровню и карточки улучшений.
+// Прогрессия: опыт за предметы, кривая уровней, открытие зданий по уровню и дерево навыков
+// (очки навыков за уровни, улучшения с потолком прокачки и легендарные навыки).
 
 import {
-  AUTO_UPGRADE_MAX_LEAD, BELT_CAPACITY, DEMOLISH_COST_BASE, DEMOLISH_COST_MIN, DEMOLISH_UPGRADE_STEP, PHASE2_XP_COST_MULT, BELT_SPEED, BUILDINGS, BUILD_MENU_ORDER, ITEMS, TIER_XP, UPGRADE_BELT_CAPACITY_STEP,
-  UPGRADE_BELT_SPEED_STEP, UPGRADE_CHOICES, UPGRADE_OUTPUT_STEP, UPGRADE_SPEED_STEP, UPGRADE_WEIGHTS,
-  PHASE2_LEVEL, PHASE2_SPEED_MULT, UPGRADE_XP_STEP, XP_BASE, XP_GROWTH,
+  ARTIFACT_CHANCE, ARTIFACT_XP_SHARE, BELT_CAPACITY, BELT_SPEED, BUILDINGS, BUILD_MENU_ORDER, DEMOLISH_COST_BASE,
+  DEMOLISH_COST_MIN, DEMOLISH_UPGRADE_STEP, EXPERIENCED_BUILDER_MULT, ITEMS, PHASE2_LEVEL, PHASE2_SPEED_MULT,
+  PHASE2_XP_COST_MULT, SKILL_POINTS_LEVEL_10, SKILL_POINTS_LEVEL_5, SKILL_POINTS_PER_LEVEL, TIER_XP,
+  UPGRADE_BELT_CAPACITY_STEP, UPGRADE_BELT_SPEED_STEP, UPGRADE_COST, UPGRADE_MAX, UPGRADE_OUTPUT_STEP,
+  UPGRADE_SPEED_STEP, UPGRADE_XP_STEP, XP_BASE, XP_GROWTH, XP_LEVEL_CAP,
 } from '../balance';
-import { MACHINE_TYPES } from './types';
 import type { BuildingType, ItemId, MachineType } from './types';
 import type { World } from './World';
 
@@ -16,10 +18,18 @@ import type { World } from './World';
 /**
  * Опыт, нужный для перехода с уровня level на следующий. Начиная с уровня фазы 2 уровни дороже
  * в PHASE2_XP_COST_MULT раз: фаза 2 начинается ровно на PHASE2_LEVEL (см. addXp).
+ * После XP_LEVEL_CAP цена больше не растёт.
  */
 export function xpToNext(level: number): number {
-  const phaseMult = level >= PHASE2_LEVEL ? PHASE2_XP_COST_MULT : 1;
-  return Math.round(XP_BASE * Math.pow(XP_GROWTH, level - 1) * phaseMult);
+  const capped = Math.min(level, XP_LEVEL_CAP);
+  const phaseMult = capped >= PHASE2_LEVEL ? PHASE2_XP_COST_MULT : 1;
+  return Math.round(XP_BASE * Math.pow(XP_GROWTH, capped - 1) * phaseMult);
+}
+
+/** Очки навыков за получение уровня: кратный 10 — больше всего, оканчивающийся на 5 — больше обычного. */
+export function skillPointsForLevel(world: World, level: number): number {
+  const base = level % 10 === 0 ? SKILL_POINTS_LEVEL_10 : level % 5 === 0 ? SKILL_POINTS_LEVEL_5 : SKILL_POINTS_PER_LEVEL;
+  return hasLegendary(world, 'builder') ? base * EXPERIENCED_BUILDER_MULT : base;
 }
 
 /** Опыт за один предмет (зависит только от тира). */
@@ -32,18 +42,19 @@ export function xpMultiplier(world: World): number {
   return 1 + UPGRADE_XP_STEP * stacks(world, 'xp');
 }
 
-/** Начисляет опыт (с учётом множителя) и повышает уровень, если опыта хватает. */
-export function addXp(world: World, baseAmount: number): void {
-  const amount = baseAmount * xpMultiplier(world);
+/** Начисляет опыт (с учётом множителя, если multiply) и повышает уровень, если опыта хватает. */
+export function addXp(world: World, baseAmount: number, multiply = true): void {
+  const amount = multiply ? baseAmount * xpMultiplier(world) : baseAmount;
   world.xp += amount;
   world.events.push({ type: 'xp', amount });
 
-  // За одно начисление можно получить несколько уровней — выборы копятся (кнопка «Улучшения» в HUD).
+  // За одно начисление можно получить несколько уровней — очки навыков копятся (кнопка «Улучшения» в HUD).
   while (world.xp >= xpToNext(world.level)) {
     world.xp -= xpToNext(world.level);
     world.level += 1;
-    world.pendingLevelUps += 1;
-    world.events.push({ type: 'levelUp', level: world.level });
+    const points = skillPointsForLevel(world, world.level);
+    world.skillPoints += points;
+    world.events.push({ type: 'levelUp', level: world.level, points });
     const opened = unlockedAtLevel(world.level);
     if (opened.length > 0) world.events.push({ type: 'unlock', types: opened });
     // Фаза 2 — ровно на своём уровне: крупный бонус не «перепрыгнет» через неё.
@@ -52,11 +63,6 @@ export function addXp(world: World, baseAmount: number): void {
       enterPhase2(world);
       break;
     }
-  }
-  if (world.autoUpgrade) {
-    autoUpgradeAll(world);
-  } else if (world.pendingLevelUps > 0 && world.upgradeChoices === null) {
-    world.upgradeChoices = rollUpgradeChoices(world);
   }
 }
 
@@ -81,8 +87,8 @@ export function enterPhase2(world: World): void {
 }
 
 /**
- * Проверка фазы в каждом тике. Вызывается из тика мира, поэтому срабатывает сразу после выбора
- * карточки улучшения (пока карточки на экране, мир на паузе) — надпись не накладывается на карточки.
+ * Проверка фазы в каждом тике. Вызывается из тика мира, поэтому срабатывает после закрытия
+ * дерева навыков (пока оно открыто, мир на паузе) — надпись не накладывается на окно.
  */
 export function checkPhase(world: World): void {
   if (shouldEnterPhase2(world)) enterPhase2(world);
@@ -102,15 +108,28 @@ export function unlockedAtLevel(level: number): BuildingType[] {
 }
 
 // ---------------------------------------------------------------------------
-// Улучшения. Идентификаторы: 'speed:<здание>', 'output:<здание>', 'beltSpeed', 'beltCapacity', 'xp'.
-// world.upgrades хранит, сколько раз взято каждое улучшение (стаки).
+// Улучшения. Идентификаторы: 'speed:<здание>', 'output:<здание>', 'beltSpeed', 'beltCapacity', 'xp',
+// 'demolish' и легендарные 'legend:<навык>'. world.upgrades хранит, сколько секций куплено.
 // ---------------------------------------------------------------------------
+
+/** Легендарные навыки: покупаются один раз и действуют с момента покупки. */
+export type LegendaryId = 'stabilization' | 'builder' | 'archaeologist';
+
+export const LEGENDARY: { id: LegendaryId; title: string; text: string }[] = [
+  { id: 'stabilization', title: 'Временная стабилизация', text: 'Все здания выполняют свою задачу за 1 секунду (до ускорений)' },
+  { id: 'builder', title: 'Опытный строитель', text: 'Очков навыков за уровень в 3 раза больше' },
+  { id: 'archaeologist', title: 'Археолог', text: 'С каждой добытой руды 0,1% шанс найти артефакт: +25% опыта до следующего уровня' },
+];
 
 function stacks(world: World, id: string): number {
   return world.upgrades[id] ?? 0;
 }
 
-/** Скорость здания от улучшений: две карточки по +15% дают ×1.30. */
+export function hasLegendary(world: World, id: LegendaryId): boolean {
+  return stacks(world, `legend:${id}`) > 0;
+}
+
+/** Скорость здания от улучшений: каждая секция +25%. */
 function upgradeSpeed(world: World, type: MachineType): number {
   return 1 + UPGRADE_SPEED_STEP * stacks(world, `speed:${type}`);
 }
@@ -138,134 +157,81 @@ export function demolishModifier(world: World): number {
   return Math.max(DEMOLISH_COST_MIN, DEMOLISH_COST_BASE - DEMOLISH_UPGRADE_STEP * stacks(world, 'demolish'));
 }
 
-/** Все улучшения, применимые сейчас (только для открытых зданий), с весами выпадения. */
-function availableUpgrades(world: World): { id: string; weight: number }[] {
-  const list: { id: string; weight: number }[] = [];
-  for (const t of MACHINE_TYPES) {
-    if (!isUnlocked(world, t)) continue;
-    list.push({ id: `speed:${t}`, weight: UPGRADE_WEIGHTS.speed });
-    list.push({ id: `output:${t}`, weight: t === 'drill' ? UPGRADE_WEIGHTS.drillOutput : UPGRADE_WEIGHTS.output });
-  }
-  list.push({ id: 'beltSpeed', weight: UPGRADE_WEIGHTS.beltSpeed });
-  list.push({ id: 'beltCapacity', weight: UPGRADE_WEIGHTS.beltCapacity });
-  list.push({ id: 'xp', weight: UPGRADE_WEIGHTS.xp });
-  // «Дешёвый снос» — пока есть что сносить и цена ещё не на минимуме.
-  if (world.obstaclesLeft() > 0 && demolishModifier(world) > DEMOLISH_COST_MIN) {
-    list.push({ id: 'demolish', weight: UPGRADE_WEIGHTS.demolish });
-  }
-  return list;
+/** Вид улучшения — от него зависят потолок и цена. */
+function upgradeKind(id: string): keyof typeof UPGRADE_COST {
+  if (id.startsWith('legend:')) return 'legendary';
+  if (id.startsWith('speed:') || id === 'beltSpeed') return 'speed';
+  if (id.startsWith('output:') || id === 'beltCapacity') return 'output';
+  return id === 'xp' ? 'xp' : 'demolish';
 }
 
-/** Индекс случайного элемента с учётом весов. */
-function weightedIndex(pool: { weight: number }[]): number {
-  const total = pool.reduce((sum, u) => sum + u.weight, 0);
-  let r = Math.random() * total;
-  let index = 0;
-  while (index < pool.length - 1 && r >= pool[index].weight) {
-    r -= pool[index].weight;
-    index++;
-  }
-  return index;
+/** Сколько секций у улучшения всего. */
+export function upgradeMax(id: string): number {
+  const kind = upgradeKind(id);
+  return kind === 'legendary' ? 1 : UPGRADE_MAX[kind];
 }
 
-/** Случайные уникальные карточки с учётом весов. */
-export function rollUpgradeChoices(world: World): string[] {
-  const pool = availableUpgrades(world);
-  const result: string[] = [];
-  while (result.length < UPGRADE_CHOICES && pool.length > 0) {
-    const index = weightedIndex(pool);
-    result.push(pool[index].id);
-    pool.splice(index, 1);
-  }
-  return result;
+/** Цена одной секции в очках навыков. */
+export function upgradeCost(id: string): number {
+  return UPGRADE_COST[upgradeKind(id)];
 }
 
-export function applyUpgrade(world: World, id: string): void {
+export function upgradeLevel(world: World, id: string): number {
+  return stacks(world, id);
+}
+
+/** Можно ли купить следующую секцию; reason — почему нельзя (для подсказки на кнопке). */
+export function canBuyUpgrade(world: World, id: string): { ok: boolean; reason: string } {
+  const [kind, target] = id.split(':');
+  if ((kind === 'speed' || kind === 'output') && !isUnlocked(world, target as MachineType)) {
+    return { ok: false, reason: `Откроется на уровне ${BUILDINGS[target as MachineType].unlockLevel}` };
+  }
+  if (stacks(world, id) >= upgradeMax(id)) return { ok: false, reason: 'Максимум' };
+  if (world.skillPoints < upgradeCost(id)) return { ok: false, reason: 'Не хватает очков' };
+  return { ok: true, reason: '' };
+}
+
+/** Купить секцию улучшения за очки навыков. */
+export function buyUpgrade(world: World, id: string): boolean {
+  if (!canBuyUpgrade(world, id).ok) return false;
+  world.skillPoints -= upgradeCost(id);
   world.upgrades[id] = stacks(world, id) + 1;
+  return true;
 }
 
-/**
- * Улучшение для автоматического выбора: случайное с учётом весов, но без «убегания» вперёд —
- * улучшение, взятое на AUTO_UPGRADE_MAX_LEAD раз больше самого отстающего, ждёт, пока остальные догонят.
- */
-export function pickAutoUpgrade(world: World): string {
-  const pool = availableUpgrades(world);
-  const least = Math.min(...pool.map((u) => stacks(world, u.id)));
-  const allowed = pool.filter((u) => stacks(world, u.id) - least < AUTO_UPGRADE_MAX_LEAD);
-  return allowed[weightedIndex(allowed)].id;
+/** Старые сохранения: улучшения сверх нового потолка срезаются до потолка. */
+export function clampUpgrades(world: World): void {
+  for (const id of Object.keys(world.upgrades)) world.upgrades[id] = Math.min(world.upgrades[id], upgradeMax(id));
 }
 
-/** Автоулучшения: все накопленные выборы делаются сами, игрок видит только уведомления. */
-export function autoUpgradeAll(world: World): void {
-  while (world.pendingLevelUps > 0) {
-    const id = pickAutoUpgrade(world);
-    applyUpgrade(world, id);
-    world.pendingLevelUps -= 1;
-    world.events.push({ type: 'autoUpgrade', id });
-  }
-  world.upgradeChoices = null;
+/** «Археолог»: с каждой добытой рудой — шанс найти артефакт (доля опыта до следующего уровня). */
+export function rollArtifact(world: World): void {
+  if (!hasLegendary(world, 'archaeologist') || Math.random() >= ARTIFACT_CHANCE) return;
+  const xp = Math.round(xpToNext(world.level) * ARTIFACT_XP_SHARE);
+  world.events.push({ type: 'artifact', xp });
+  addXp(world, xp, false);
 }
 
-/** Текст карточки: название, эффект и «текущее → новое». */
-export function describeUpgrade(world: World, id: string): { title: string; effect: string; change: string } {
+/** Текущее значение улучшения для дерева навыков: «Скорость: 350%», «За цикл: 4» и т.п. */
+export function upgradeValueText(world: World, id: string): string {
   const pct = (v: number) => `${Math.round(v * 100)}%`;
   const [kind, target] = id.split(':');
-  const type = target as MachineType;
+  if (kind === 'speed') return `Скорость: ${pct(upgradeSpeed(world, target as MachineType))}`;
+  if (kind === 'output') return `За цикл: ${(target === 'drill' ? 1 : 0) + outputBonus(world, target as MachineType)}${target === 'drill' ? '' : ' + рецепт'}`;
+  if (kind === 'beltSpeed') return `Скорость: ${pct(1 + UPGRADE_BELT_SPEED_STEP * stacks(world, 'beltSpeed'))}`;
+  if (kind === 'beltCapacity') return `На клетке: ${beltCapacity(world)}`;
+  if (kind === 'demolish') return `Цена клетки: ${demolishModifier(world)}`;
+  return `Опыт: ${pct(xpMultiplier(world))}`;
+}
 
-  if (kind === 'speed') {
-    const now = upgradeSpeed(world, type); // на карточке — только вклад улучшений, без фазы
-    const name = BUILDINGS[type].name;
-    return {
-      title: `Скорость: ${name}`,
-      effect: `+${pct(UPGRADE_SPEED_STEP)} к скорости работы`,
-      change: `${name}: ${pct(now)} → ${pct(now + UPGRADE_SPEED_STEP)}`,
-    };
-  }
-  if (kind === 'output' && type === 'drill') {
-    const now = 1 + outputBonus(world, 'drill');
-    return {
-      title: 'Добыча бура',
-      effect: `+${UPGRADE_OUTPUT_STEP} руда за цикл`,
-      change: `Руды за цикл: ${now} → ${now + UPGRADE_OUTPUT_STEP}`,
-    };
-  }
-  if (kind === 'output') {
-    const now = outputBonus(world, type);
-    return {
-      title: `Выход: ${BUILDINGS[type].name}`,
-      effect: `+${UPGRADE_OUTPUT_STEP} предмет за цикл`,
-      change: `Бонус к выходу: +${now} → +${now + UPGRADE_OUTPUT_STEP}`,
-    };
-  }
-  if (kind === 'beltSpeed') {
-    const now = 1 + UPGRADE_BELT_SPEED_STEP * stacks(world, 'beltSpeed');
-    return {
-      title: 'Скорость конвейеров',
-      effect: `+${pct(UPGRADE_BELT_SPEED_STEP)} к скорости лент`,
-      change: `Конвейеры: ${pct(now)} → ${pct(now + UPGRADE_BELT_SPEED_STEP)}`,
-    };
-  }
-  if (kind === 'beltCapacity') {
-    const now = beltCapacity(world);
-    return {
-      title: 'Вместимость конвейеров',
-      effect: `+${UPGRADE_BELT_CAPACITY_STEP} предмет на клетку`,
-      change: `Предметов на клетке: ${now} → ${now + UPGRADE_BELT_CAPACITY_STEP}`,
-    };
-  }
-  if (kind === 'demolish') {
-    const now = demolishModifier(world);
-    const next = Math.max(DEMOLISH_COST_MIN, now - DEMOLISH_UPGRADE_STEP);
-    return {
-      title: 'Дешёвый снос',
-      effect: `−${DEMOLISH_UPGRADE_STEP} монет к цене сноса каждой клетки препятствия`,
-      change: `Цена клетки: ${now} → ${next}`,
-    };
-  }
-  const now = xpMultiplier(world);
-  return {
-    title: 'Опыт',
-    effect: `+${pct(UPGRADE_XP_STEP)} ко всему опыту`,
-    change: `Опыт: ${pct(now)} → ${pct(now + UPGRADE_XP_STEP)}`,
-  };
+/** Короткое название улучшения (строка в дереве навыков и уведомления). */
+export function upgradeTitle(id: string): string {
+  const [kind, target] = id.split(':');
+  if (kind === 'speed') return 'Скорость работы';
+  if (kind === 'output') return target === 'drill' ? 'Руды за цикл' : 'Предметов за цикл';
+  if (kind === 'beltSpeed') return 'Скорость лент';
+  if (kind === 'beltCapacity') return 'Предметов на клетке';
+  if (kind === 'demolish') return 'Дешёвый снос';
+  if (kind === 'legend') return LEGENDARY.find((l) => l.id === target)?.title ?? target;
+  return 'Прирост опыта';
 }

@@ -2,7 +2,7 @@
 // сдвиг очереди предметов внутри клетки и расчёт координат предметов для отрисовки.
 
 import { TICKS_PER_SECOND } from '../balance';
-import { addToInput, machineAccepts, outputTarget } from './Buildings';
+import { addToInput, machineAccepts, outputPorts, outsidePort } from './Buildings';
 import { mergerRoom } from './Logistics';
 import { DX, DY, opposite, turnLeft, turnRight } from './types';
 import type { Belt, Dir, ItemId, MovingItem, Transport } from './types';
@@ -45,8 +45,7 @@ export function entryRoom(world: World, x: number, y: number, side: Dir, item: I
   if (cell === 'base') return 1; // база принимает всё и никогда не блокируется
   switch (cell.kind) {
     case 'belt':
-      // Лента принимает сзади и с боков, но не спереди.
-      if (side === cell.dir) return null;
+      if (!beltAcceptsFrom(world, cell, side)) return null;
       return laneRoom(world, cell.items);
     case 'splitter':
       if (side !== opposite(cell.dir)) return null; // только сзади
@@ -58,6 +57,17 @@ export function entryRoom(world: World, x: number, y: number, side: Dir, item: I
     case 'machine':
       return machineAccepts(cell, x, y, side, item) ? 1 : null;
   }
+}
+
+/**
+ * Откуда лента принимает предметы: только сзади. Сбоку — только если это уголок (сзади в ленту
+ * ничего не входит, а сбоку — ровно один вход). Две ленты в одну без объединителя не сливаются.
+ */
+export function beltAcceptsFrom(world: World, b: Belt, side: Dir): boolean {
+  if (side === opposite(b.dir)) return true;
+  if (side === b.dir) return false;
+  const shape = beltShape(world, b);
+  return (shape === 'left' && side === turnLeft(b.dir)) || (shape === 'right' && side === turnRight(b.dir));
 }
 
 /** Кладёт предмет в клетку (x, y). Вызывать только если canEnter(entryRoom(...)). */
@@ -219,21 +229,30 @@ export function placeItems(t: Transport): void {
 
 /** Подаёт ли постройка в клетке рядом с лентой b (со стороны side) предметы в эту ленту. */
 function feedsFrom(world: World, b: Belt, side: Dir): boolean {
-  const n = world.cellAt(b.x + DX[side], b.y + DY[side]);
+  return pushesToward(world, b.x + DX[side], b.y + DY[side], opposite(side), BRIDGE_LOOKUP_DEPTH);
+}
+
+/** Сколько мостов подряд просматривать, выясняя, что приходит через мост. */
+const BRIDGE_LOOKUP_DEPTH = 8;
+
+/** Отдаёт ли постройка в клетке (x, y) предметы в направлении toward (в соседнюю клетку). */
+export function pushesToward(world: World, x: number, y: number, toward: Dir, depth = BRIDGE_LOOKUP_DEPTH): boolean {
+  const n = world.cellAt(x, y);
   if (n === null || n === 'base') return false;
-  const toBelt = opposite(side); // направление, в котором сосед должен отдавать предмет
   switch (n.kind) {
     case 'belt':
     case 'merger':
-      return n.dir === toBelt;
+      return n.dir === toward;
     case 'splitter':
-      return n.dir === toBelt || turnLeft(n.dir) === toBelt || turnRight(n.dir) === toBelt;
+      return n.dir === toward || turnLeft(n.dir) === toward || turnRight(n.dir) === toward;
     case 'bridge':
-      return true;
-    case 'machine': {
-      const t = outputTarget(n);
-      return n.dir === toBelt && t.x === b.x && t.y === b.y;
-    }
+      // Мост пропускает поток насквозь: подаёт, если в него с другой стороны что-то входит.
+      return depth > 0 && pushesToward(world, x - DX[toward], y - DY[toward], toward, depth - 1);
+    case 'machine':
+      return outputPorts(n).some((p) => {
+        const t = outsidePort(p);
+        return p.side === toward && t.x === x + DX[toward] && t.y === y + DY[toward];
+      });
   }
 }
 

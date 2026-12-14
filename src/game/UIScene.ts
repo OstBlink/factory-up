@@ -1,32 +1,52 @@
 // HUD поверх игры (своя неподвижная камера): уровень и опыт, задание, кнопки режимов,
-// меню построек, панель здания, выбор рецепта, карточки улучшений, подсказки и обучение.
+// меню построек, выбор цвета ленты, панель здания, выбор рецепта, дерево навыков, подсказки и обучение.
 
 import Phaser from 'phaser';
-import { BUILDINGS, COLORS, ITEMS, PHASE2_LEVEL, PHASE2_SPEED_MULT } from './balance';
+import { BASE_Y, BELT_COLORS, BUILDINGS, COLORS, DEPOSITS, DEPOSIT_SIZE, ITEMS, OBSTACLES, PHASE2_LEVEL, PHASE2_SPEED_MULT, TUTORIAL_DEPOSIT } from './balance';
 import type { GameScene, Mode } from './GameScene';
-import { describeUpgrade, xpToNext } from './sim/Progression';
-import type { BuildingType, GameEvent, Machine } from './sim/types';
+import { xpToNext } from './sim/Progression';
+import { TUTORIAL, cheapestObstacle, tutorialWaiting } from './sim/Tutorial';
+import type { BuildingType, Dir, GameEvent, Machine } from './sim/types';
 import type { World } from './sim/World';
-import { isAutoUpgradeOn, setAutoUpgradeOn } from './Settings';
+import { QUICK_DELETE_HINT, isQuickDeleteOn, setQuickDeleteOn } from './Settings';
 import { Sound } from './Sound';
 import { track } from './Telemetry';
 import { BuildMenu } from './ui/BuildMenu';
 import { BuildingPanel } from './ui/BuildingPanel';
+import { ColorPicker } from './ui/ColorPicker';
 import { DebugPanel } from './ui/DebugPanel';
 import { RecipeBook } from './ui/RecipeBook';
 import { RecipePicker } from './ui/RecipePicker';
-import { UpgradeCards } from './ui/UpgradeCards';
+import { SkillTree } from './ui/SkillTree';
 import { GoalGuide } from './ui/GoalGuide';
 import { JamWarning } from './ui/JamWarning';
-import { addTooltip, formatNumber, makeAttentionRing, makeButton, makePanel, pulseRing, stopRing, textStyle } from './ui/widgets';
+import { TutorialPointer } from './ui/TutorialPointer';
+import {
+  POPUP_MS, addTooltip, formatNumber, makeAttentionRing, makeButton, makePanel, popIn, popOut, pulseRing, stopRing, textStyle,
+} from './ui/widgets';
 import type { Button } from './ui/widgets';
 
-/** Тексты обучения по шагам (шаг хранится в мире и сохраняется). */
-const TUTORIAL_TEXT = [
-  'Шаг 1: поставь бур на железное месторождение — нажми B, выбери «Бур» и кликни по подсвеченному месторождению',
-  'Шаг 2: нажми Q и протяни конвейер от бура (оранжевая стрелка) к базе — зажми ЛКМ и тяни',
-  'Отлично! База принимает любые ресурсы — за них даётся опыт. Выполняй задания, чтобы расти',
-];
+/** Кнопки нижней панели: размер, шрифт и отступ между ними. */
+const BTN_W = 154;
+const BTN_H = 46;
+const BTN_FONT = 17;
+const BTN_GAP = 10;
+/** Кнопки, всплывающие над нижней панелью (поворот, цвет, быстрое удаление). */
+const POP_H = 38;
+const POP_GAP = 8;
+
+/** Тексты обучения по шагам (номер шага — TUTORIAL в sim/Tutorial.ts). */
+const TUTORIAL_TEXT: Record<number, string> = {
+  [TUTORIAL.drill]: 'Шаг 1: поставь бур на железное месторождение — нажми B, выбери «Бур» и кликни по подсвеченному месторождению',
+  [TUTORIAL.belt]: 'Шаг 2: нажми Q и протяни конвейер от бура (оранжевая стрелка) к базе — зажми ЛКМ и тяни',
+  [TUTORIAL.firstGoal]: 'Отлично! База принимает любые ресурсы — за них даётся опыт. Выполни первое задание: доставь железную руду',
+  [TUTORIAL.smelter]: 'Новое задание — железные слитки. Плавильню можно поставить прямо на конвейер: нажми B, выбери «Плавильня» и наведи на ленту — она встанет в разрыв',
+  [TUTORIAL.ingots]: 'Плавильня переплавляет руду в слитки, а лента везёт их дальше на базу. Выполни задание',
+  [TUTORIAL.upgrades]: 'За уровни даются очки навыков. Открой «Улучшения» (U) и купи любое улучшение',
+  [TUTORIAL.controls]: 'Все клавиши управления — в меню паузы: нажми P и открой «Управление»',
+  [TUTORIAL.demolish]: 'Монет хватает на снос препятствия! Кликни по скале или воде — у курсора видна цена',
+  [TUTORIAL.coins]: 'Монеты дают за каждое выполненное задание: чем сложнее предмет, тем больше. Копи их на снос остальных препятствий',
+};
 
 export class UIScene extends Phaser.Scene {
   private gameScene!: GameScene;
@@ -46,21 +66,26 @@ export class UIScene extends Phaser.Scene {
   private goalBar!: Phaser.GameObjects.Rectangle;
   private goalShown = 0;
 
-  // Кнопки
+  // Кнопки нижней панели и всплывающие над ними
   private buildButton!: Button;
   private beltButton!: Button;
   private deleteButton!: Button;
-  /** Поворот следующей постройки — виден только в режиме стройки и конвейера. */
-  private rotateButton!: Button;
-  /** Накопленные выборы улучшений — видна, только пока они есть. */
-  private upgradeButton!: Button;
-  /** Сколько выборов показано на кнопке «Улучшения» (перерисовываем только при изменении). */
-  private upgradesShown = -1;
-  private menuToggle!: Button;
   private recipeBookButton!: Button;
   private recipeBookOpen = false;
+  /** Поворот следующей постройки — над «Постройки» (стройка) или над «Выбрать цвет» (конвейер). */
+  private rotateButton!: Button;
+  /** Цвет новых лент — над «Конвейер» в режиме конвейера. */
+  private colorButton!: Button;
+  /** Переключатель быстрого удаления — над «Удаление» в режиме удаления. */
+  private quickDeleteButton!: Button;
+  // Слева под уровнем — дерево навыков; число очков в «шарике» в правом верхнем углу кнопки.
+  private upgradeButton!: Button;
+  private badge!: Phaser.GameObjects.Container;
+  private badgeBg!: Phaser.GameObjects.Rectangle;
+  private badgeText!: Phaser.GameObjects.Text;
+  /** Сколько очков показано в «шарике» (перерисовываем только при изменении). */
+  private pointsShown = -1;
   private pauseButton!: Button;
-  private modeHint!: Phaser.GameObjects.Text;
 
   // Подсказки и уведомления
   private toast!: Phaser.GameObjects.Text;
@@ -73,6 +98,7 @@ export class UIScene extends Phaser.Scene {
   private tutorialShown = -1;
   private goalGuide!: GoalGuide;
   private jamWarning!: JamWarning;
+  private pointer!: TutorialPointer;
 
   // Верх справа: фаза и таймер игрового времени
   private timerPanel!: Phaser.GameObjects.Container;
@@ -84,15 +110,16 @@ export class UIScene extends Phaser.Scene {
   private moneyText!: Phaser.GameObjects.Text;
   /** Подсказка у курсора: цена сноса препятствия. */
   private cursorHint!: Phaser.GameObjects.Text;
-  /** Уведомления этого кадра (уровень, открытия, автоулучшения) — показываются одной надписью. */
+  /** Уведомления этого кадра (уровень, открытия, артефакт) — показываются одной надписью. */
   private pendingNotice = '';
 
   private buildMenu!: BuildMenu;
+  private colorPicker!: ColorPicker;
   private buildingPanel!: BuildingPanel;
   private recipePicker!: RecipePicker;
   private recipeBook!: RecipeBook;
   private debugPanel!: DebugPanel;
-  private cards!: UpgradeCards;
+  private skillTree!: SkillTree;
 
   constructor() {
     super('UIScene');
@@ -109,9 +136,8 @@ export class UIScene extends Phaser.Scene {
     this.xpShown = 0;
     this.goalShown = 0;
     this.recipeBookOpen = false;
-    this.upgradesShown = -1;
+    this.pointsShown = -1;
     this.world.upgradeMenuOpen = false;
-    this.world.setAutoUpgrade(isAutoUpgradeOn());
 
     this.createLevelPanel();
     this.createGoalPanel();
@@ -120,8 +146,10 @@ export class UIScene extends Phaser.Scene {
     this.createMessages();
     this.goalGuide = new GoalGuide(this);
     this.jamWarning = new JamWarning(this);
+    this.pointer = new TutorialPointer(this);
 
     this.buildMenu = new BuildMenu(this, (type) => this.pickBuilding(type));
+    this.colorPicker = new ColorPicker(this, (color) => this.pickColor(color));
     this.buildingPanel = new BuildingPanel(this, (id) => this.openRecipePicker(id));
     this.recipePicker = new RecipePicker(this, (id, recipe) => {
       this.world.setRecipe(id, recipe);
@@ -131,21 +159,7 @@ export class UIScene extends Phaser.Scene {
     this.recipeBook.container.setDepth(40);
     this.debugPanel = new DebugPanel(this);
     this.debugPanel.container.setDepth(80);
-    this.cards = new UpgradeCards(this, (id) => {
-      const w = this.world;
-      track('upgrade_selected', { upgrade_id: id, level: w.level, phase: w.phase, play_time_sec: Math.round(w.playTime), auto: false });
-      this.world.chooseUpgrade(id);
-      Sound.click();
-      // Остались ещё выборы — сразу следующий набор карточек, иначе окно закрывается.
-      if (this.world.upgradeChoices) this.cards.show(this.world);
-      else this.closeUpgrades();
-    }, () => {
-      // «Включить автоулучшения» из окна выбора: оставшиеся выборы сделаются сами, окно закроется (updateUpgrades).
-      setAutoUpgradeOn(true);
-      this.world.setAutoUpgrade(true);
-      Sound.click();
-    });
-    this.cards.container.setDepth(50);
+    this.skillTree = new SkillTree(this, (id) => this.buyUpgrade(id), () => this.closeUpgrades());
     this.notice.setDepth(60);
 
     // Сообщения от сцены игры.
@@ -166,18 +180,16 @@ export class UIScene extends Phaser.Scene {
       this.scale.off('resize', this.layout, this);
     });
 
-    // Клавиши 1–4 выбирают карточку улучшения.
-    ['ONE', 'TWO', 'THREE', 'FOUR'].forEach((key, i) => this.input.keyboard?.on(`keydown-${key}`, () => this.cards.pick(i)));
     // J — справочник рецептов, F1 — отладочная панель (F1 перехватываем, чтобы браузер не открыл справку).
     this.input.keyboard?.on('keydown-J', () => this.toggleRecipeBook());
-    // U — окно выбора улучшений.
-    this.input.keyboard?.on('keydown-U', () => (this.cards.visible ? this.closeUpgrades() : this.openUpgrades()));
+    // U — дерево навыков.
+    this.input.keyboard?.on('keydown-U', () => (this.skillTree.visible ? this.closeUpgrades() : this.openUpgrades()));
     this.input.keyboard?.addCapture('F1');
     this.input.keyboard?.on('keydown-F1', () => this.debugPanel.toggle());
 
     this.scale.on('resize', this.layout, this);
     this.layout();
-    this.onModeChanged(this.gameScene.mode, this.gameScene.buildType);
+    this.onModeChanged(this.gameScene.mode);
   }
 
   // ---------------------------------------------------------------------------
@@ -208,27 +220,50 @@ export class UIScene extends Phaser.Scene {
   }
 
   private createButtons(): void {
-    this.menuToggle = makeButton(this, '☰  Постройки (B)', 180, 34, () => this.toggleBuildMenu());
-    this.recipeBookButton = makeButton(this, 'Рецепты (J)', 140, 40, () => this.toggleRecipeBook(), 15);
-    this.buildButton = makeButton(this, 'Строить (B)', 140, 40, () => this.toggleBuildMenu(), 15);
-    this.beltButton = makeButton(this, 'Конвейер (Q)', 140, 40, () => this.gameScene.setMode(this.gameScene.mode === 'belt' ? 'normal' : 'belt'), 15);
-    this.deleteButton = makeButton(this, 'Удалить (E)', 140, 40, () => this.gameScene.setMode(this.gameScene.mode === 'delete' ? 'normal' : 'delete'), 15);
-    this.rotateButton = makeButton(this, '↻ Поворот (R)', 140, 40, () => this.gameScene.rotate(), 15);
-    this.pauseButton = makeButton(this, 'Пауза (P)', 120, 34, () => this.gameScene.openPause(), 13);
-    this.upgradeButton = makeButton(this, '', 170, 34, () => this.openUpgrades(), 13);
-    this.upgradeButton.setActive(true);
-    this.upgradeButton.container.setVisible(false);
+    const gs = this.gameScene;
+    this.buildButton = makeButton(this, 'Постройки (B)', BTN_W, BTN_H, () => this.toggleBuildMenu(), BTN_FONT, 'icon_build');
+    this.beltButton = makeButton(this, 'Конвейер (Q)', BTN_W, BTN_H, () => gs.setMode(gs.mode === 'belt' ? 'normal' : 'belt'), BTN_FONT, 'icon_belt');
+    this.deleteButton = makeButton(this, 'Удаление (E)', BTN_W, BTN_H, () => gs.setMode(gs.mode === 'delete' ? 'normal' : 'delete'), BTN_FONT, 'icon_delete');
+    this.recipeBookButton = makeButton(this, 'Рецепты (J)', BTN_W, BTN_H, () => this.toggleRecipeBook(), BTN_FONT, 'icon_recipes');
+    this.rotateButton = makeButton(this, 'Поворот (R)', BTN_W, POP_H, () => gs.rotate(), 15, 'icon_rotate');
+    this.colorButton = makeButton(this, '', BTN_W, POP_H, () => this.toggleColorPicker(), 14);
+    this.quickDeleteButton = makeButton(this, '', BTN_W + 40, POP_H, () => this.toggleQuickDelete(), 14);
+    this.pauseButton = makeButton(this, 'Пауза (P)', 130, 36, () => gs.openPause(), 14, 'icon_pause');
+    this.upgradeButton = makeButton(this, 'Улучшения (U)', 180, 40, () => this.openUpgrades(), 15, 'icon_upgrade');
+    this.createBadge();
+    this.updateColorButton();
+    this.updateQuickDeleteButton();
 
-    addTooltip(this, this.menuToggle, 'Меню построек: здания и логистика, открытые на текущем уровне');
-    addTooltip(this, this.buildButton, 'Выбрать здание и поставить его на карту (B или Tab)');
+    addTooltip(this, this.buildButton, 'Меню построек: здания и логистика по категориям (B или Tab)');
     addTooltip(this, this.beltButton, 'Режим конвейера: зажми ЛКМ и тяни ленту от выхода здания к входу');
     addTooltip(this, this.deleteButton, 'Режим удаления: ЛКМ или протяжка удаляет постройки');
     addTooltip(this, this.recipeBookButton, 'Справочник: что из чего делается и в каком здании');
     addTooltip(this, this.rotateButton, 'Повернуть выход следующей постройки по часовой стрелке');
-    addTooltip(this, this.pauseButton, 'Пауза: звук, автоулучшения, рестарт и выход в меню');
-    addTooltip(this, this.upgradeButton, 'Выбрать улучшения за новые уровни (U). Автоулучшения включаются в меню паузы');
-    this.modeHint = this.add.text(0, 0, '', textStyle(13, COLORS.textDim)).setOrigin(0.5, 1);
-    this.modeHint.setStroke('#0f1115', 4);
+    addTooltip(this, this.colorButton, 'Цвет новых лент. Клик по ленте другого цвета перекрашивает её');
+    addTooltip(this, this.quickDeleteButton, QUICK_DELETE_HINT);
+    addTooltip(this, this.pauseButton, 'Пауза: звук, управление, рестарт и выход в меню');
+    addTooltip(this, this.upgradeButton, 'Дерево навыков: очки за уровни тратятся на улучшения (U)');
+  }
+
+  /** «Шарик» с числом очков навыков в правом верхнем углу кнопки «Улучшения». */
+  private createBadge(): void {
+    this.badgeBg = this.add.rectangle(0, 0, 24, 24, COLORS.accent).setStrokeStyle(2, 0x0f1115);
+    this.badgeText = this.add.text(0, 0, '0', textStyle(13, '#14161b', true)).setOrigin(0.5);
+    this.badge = this.add.container(0, 0, [this.badgeBg, this.badgeText]);
+  }
+
+  /** Число в «шарике»: шарик растягивается, если число в него не помещается, и сжимается обратно. */
+  private updateBadge(points: number): void {
+    if (points === this.pointsShown) return;
+    if (points > this.pointsShown && this.pointsShown >= 0) {
+      this.tweens.add({ targets: this.upgradeButton.container, scale: 1.08, duration: 200, yoyo: true, repeat: 2 });
+    }
+    this.pointsShown = points;
+    this.badgeText.setText(String(points));
+    const w = Math.max(24, this.badgeText.width + 12);
+    this.badgeBg.setSize(w, 24).setFillStyle(points > 0 ? COLORS.accent : 0x4a505c);
+    this.badgeBg.setRounded(12);
+    this.badgeBg.setDisplayOrigin(w / 2, 12);
   }
 
   private createTimer(): void {
@@ -272,32 +307,71 @@ export class UIScene extends Phaser.Scene {
 
     this.levelPanel.setPosition(12, 12);
     this.goalPanel.setPosition(Math.round(w / 2 - 180), 12);
-    this.menuToggle.container.setPosition(12, 88);
-    this.upgradeButton.container.setPosition(200, 88);
-    this.buildMenu.layout(12, 130);
+    this.upgradeButton.container.setPosition(12, 88);
+    this.badge.setPosition(12 + 180 - 4, 88 + 4);
     this.buildingPanel.layout(w);
-    this.pauseButton.container.setPosition(w - 132, 12);
-    this.timerPanel.setPosition(w - 132 - 12 - 150, 12);
-    this.moneyPanel.setPosition(w - 132 - 12 - 150 - 12 - 140, 12);
+    this.pauseButton.container.setPosition(w - 142, 12);
+    this.timerPanel.setPosition(w - 142 - 12 - 150, 12);
+    this.moneyPanel.setPosition(w - 142 - 12 - 150 - 12 - 140, 12);
     this.phaseHint.setPosition(w - 12, 54);
     this.goalGuide.layout(w);
 
-    const barW = 4 * 140 + 3 * 10;
+    // Нижняя панель — по центру экрана.
+    const barW = 4 * BTN_W + 3 * BTN_GAP;
     const bx = Math.round(w / 2 - barW / 2);
-    this.buildButton.container.setPosition(bx, h - 52);
-    this.beltButton.container.setPosition(bx + 150, h - 52);
-    this.deleteButton.container.setPosition(bx + 300, h - 52);
-    this.recipeBookButton.container.setPosition(bx + 450, h - 52);
-    this.rotateButton.container.setPosition(bx + barW + 20, h - 52);
-    this.modeHint.setPosition(w / 2, h - 60);
+    const by = h - BTN_H - 12;
+    const buttons = [this.buildButton, this.beltButton, this.deleteButton, this.recipeBookButton];
+    buttons.forEach((b, i) => b.container.setPosition(bx + i * (BTN_W + BTN_GAP), by));
+    this.buildMenu.layout(bx + BTN_W / 2, by);
+    this.layoutPopups();
 
-    this.toast.setPosition(w / 2, h - 96);
+    this.toast.setPosition(w / 2, by - 2 * (POP_H + POP_GAP) - 30);
     this.notice.setPosition(w / 2, Math.round(h * 0.3));
     this.layoutTutorial();
     this.recipePicker.layout(w, h);
     this.recipeBook.layout(w, h);
     this.debugPanel.layout(h);
-    this.cards.layout(w, h);
+    this.skillTree.rebuild();
+  }
+
+  /**
+   * Всплывающие кнопки над нажатой кнопкой режима: в стройке — «Поворот» над «Постройки»;
+   * в режиме конвейера — «Выбрать цвет» над «Конвейер» и «Поворот» над ней; в удалении — переключатель быстрого удаления.
+   */
+  private layoutPopups(): void {
+    const mode = this.gameScene.mode;
+    const by = this.buildButton.container.y;
+    // Над кнопкой anchor на level-й «этаж», по центру относительно неё.
+    const place = (b: Button, visible: boolean, anchor: Button, level: number) => {
+      this.placePopup(b.container, visible, anchor.container.x + (BTN_W - b.bg.width) / 2, by - level * (POP_H + POP_GAP));
+    };
+    place(this.colorButton, mode === 'belt', this.beltButton, 1);
+    place(this.rotateButton, mode === 'build' || mode === 'belt', mode === 'belt' ? this.beltButton : this.buildButton, mode === 'belt' ? 2 : 1);
+    place(this.quickDeleteButton, mode === 'delete', this.deleteButton, 1);
+    if (mode !== 'belt') this.colorPicker.hide();
+  }
+
+  /**
+   * Всплывающая кнопка: появляется и прячется с анимацией (как меню построек),
+   * а уже видимая — плавно переезжает на новое место (например, «Поворот» из-над «Постройки» над «Цвет»).
+   */
+  private placePopup(c: Phaser.GameObjects.Container, visible: boolean, x: number, y: number): void {
+    const shown = c.getData('shown') === true;
+    c.setData('shown', visible);
+    if (visible && !shown) {
+      c.setX(x);
+      popIn(this, c, y);
+    } else if (!visible && shown) {
+      popOut(this, c, c.getData('y') as number); // уходит оттуда, где стояла
+      return;
+    } else if (visible) {
+      this.tweens.killTweensOf(c);
+      c.setAlpha(1);
+      this.tweens.add({ targets: c, x, y, duration: POPUP_MS, ease: 'Cubic.easeOut' });
+    } else if (!this.tweens.isTweening(c)) {
+      c.setVisible(false).setPosition(x, y);
+    }
+    c.setData('y', y);
   }
 
   private layoutTutorial(): void {
@@ -335,7 +409,11 @@ export class UIScene extends Phaser.Scene {
     this.goalShown = goalFrac < this.goalShown ? goalFrac : this.goalShown + (goalFrac - this.goalShown) * 0.2;
     this.goalBar.scaleX = this.goalShown;
 
-    this.updateUpgrades(world);
+    this.updateBadge(world.skillPoints);
+    if (this.pendingNotice && !this.skillTree.visible) {
+      this.showNotice(this.pendingNotice);
+      this.pendingNotice = '';
+    }
 
     // Фаза и игровое время (на паузе не идёт — время считает сама симуляция).
     this.timerText.setText(`Фаза ${world.phase} · ${formatTime(world.playTime)}`);
@@ -345,54 +423,93 @@ export class UIScene extends Phaser.Scene {
 
     this.buildMenu.update(world);
     this.buildingPanel.update(world);
-    this.goalGuide.update(world);
+    this.goalGuide.update(world, this.tutorialBox.visible);
     this.recipeBook.update(world);
     // Кнопка подсвечена, пока справочник открыт (его закрывают и крестиком, и Esc).
     if (this.recipeBookOpen !== this.recipeBook.visible) {
       this.recipeBookOpen = this.recipeBook.visible;
       this.recipeBookButton.setActive(this.recipeBookOpen);
     }
+    this.skillTree.update(delta);
     this.debugPanel.update(delta, this.gameScene, world);
     this.jamWarning.update(world, (x, y) => this.gameScene.cellToScreen(x, y));
     this.updateTutorial();
+    this.updatePointer(_time);
   }
 
+  /** Плашка обучения: текст шага; шаг, который ждёт условия (нет очков, не хватает монет), пока не виден. */
   private updateTutorial(): void {
-    const step = this.world.tutorial;
+    const step = tutorialWaiting(this.world) ? -1 : this.world.tutorial;
     if (step === this.tutorialShown) return;
     this.tutorialShown = step;
     const text = TUTORIAL_TEXT[step];
     if (!text) {
+      this.tweens.killTweensOf(this.tutorialBox);
       this.tweens.add({ targets: this.tutorialBox, alpha: 0, duration: 400, onComplete: () => this.tutorialBox.setVisible(false) });
       stopRing(this, this.tutorialRing);
       return;
     }
     this.tutorialText.setText(text);
-    const color = step === 2 ? COLORS.good : COLORS.accent;
+    const color = step === TUTORIAL.firstGoal || step === TUTORIAL.coins ? COLORS.good : COLORS.accent;
     this.tutorialBg.setStrokeStyle(2, color);
     this.tutorialRing.setStrokeStyle(3, color);
     this.layoutTutorial();
+    this.tweens.killTweensOf(this.tutorialBox);
     this.tutorialBox.setVisible(true).setAlpha(0);
     this.tweens.add({ targets: this.tutorialBox, alpha: 1, duration: 300 });
     pulseRing(this, this.tutorialRing, -1);
+  }
+
+  /** Указатель обучения: на кнопку или клетку карты, о которой говорит текущий шаг. */
+  private updatePointer(time: number): void {
+    this.pointer.point(this.tutorialShown >= 0 && !this.skillTree.visible ? this.pointerTarget(this.tutorialShown) : null);
+    this.pointer.update(time);
+  }
+
+  private pointerTarget(step: number): { x: number; y: number; dir: Dir } | null {
+    const top = (b: Button) => ({ x: b.container.x + b.bg.width / 2, y: b.container.y, dir: 2 as Dir });
+    const cell = (x: number, y: number) => {
+      const c = this.gameScene.cellToScreen(x, y);
+      return { x: c.x + c.size / 2, y: c.y, dir: 2 as Dir };
+    };
+    if (step === TUTORIAL.drill) return top(this.buildButton);
+    if (step === TUTORIAL.belt) return top(this.beltButton);
+    if (step === TUTORIAL.smelter) {
+      // На ленту обучения между буром и базой.
+      const d = DEPOSITS[TUTORIAL_DEPOSIT];
+      const y = Math.round((d.y + DEPOSIT_SIZE + BASE_Y) / 2);
+      const c = this.world.cellAt(d.x + 1, y);
+      return c !== null && c !== 'base' && c.kind === 'belt' ? cell(d.x + 1, y) : top(this.buildButton);
+    }
+    if (step === TUTORIAL.upgrades) {
+      const b = this.upgradeButton;
+      return { x: b.container.x + b.bg.width + 4, y: b.container.y + b.bg.height / 2, dir: 3 };
+    }
+    if (step === TUTORIAL.controls) {
+      const b = this.pauseButton;
+      return { x: b.container.x + b.bg.width / 2, y: b.container.y + b.bg.height + 4, dir: 0 };
+    }
+    if (step === TUTORIAL.demolish) {
+      const index = cheapestObstacle(this.world);
+      if (index === null) return null;
+      const o = OBSTACLES[index];
+      return cell(o.x + Math.floor(o.w / 2), o.y);
+    }
+    if (step === TUTORIAL.coins) {
+      return { x: this.moneyPanel.x + 70, y: this.moneyPanel.y + 38, dir: 0 };
+    }
+    return null;
   }
 
   // ---------------------------------------------------------------------------
   // Реакции на события
   // ---------------------------------------------------------------------------
 
-  private onModeChanged(mode: Mode, type: BuildingType | null): void {
+  private onModeChanged(mode: Mode): void {
     this.buildButton.setActive(mode === 'build');
     this.beltButton.setActive(mode === 'belt');
     this.deleteButton.setActive(mode === 'delete');
-    this.rotateButton.container.setVisible(mode === 'build' || mode === 'belt');
-    const hints: Record<Mode, string> = {
-      normal: 'Клик по зданию — информация · B — постройки · Q — конвейер · E — удалить · J — рецепты · WASD, колесо, средняя кнопка — камера',
-      build: `Режим: строительство «${type ? BUILDINGS[type].name : ''}» · ЛКМ — поставить · R — поворот выхода · Esc — выход`,
-      belt: 'Режим: конвейер (Q) · тяни ЛКМ · от здания — из оранжевого выхода, к зданию — в зелёный вход · R — поворот · Esc — выход',
-      delete: 'Режим: удаление (E) · ЛКМ или протяжка удаляет · Esc — выход',
-    };
-    this.modeHint.setText(hints[mode]);
+    this.layoutPopups();
   }
 
   private onSelect(machineId: number | null): void {
@@ -416,13 +533,16 @@ export class UIScene extends Phaser.Scene {
     if (ev.type === 'unlock') {
       const names = ev.types.map((t) => BUILDINGS[t].name).join(', ');
       this.addNotice(`Открыто: ${names}!  Смотри меню построек (B)`);
-      this.tweens.add({ targets: this.menuToggle.container, scale: 1.1, duration: 200, yoyo: true, repeat: 5 });
+      this.tweens.add({ targets: this.buildButton.container, scale: 1.1, duration: 200, yoyo: true, repeat: 5 });
     }
     if (ev.type === 'levelUp') {
       this.tweens.add({ targets: this.levelPanel, scale: 1.08, duration: 160, yoyo: true, ease: 'Quad.easeOut' });
-      this.addNotice(this.world.autoUpgrade ? `Уровень ${ev.level}!` : `Уровень ${ev.level}! Выбери улучшение — кнопка «Улучшения» или U`);
+      const points = ev.points === 1 ? '1 очко навыков' : `${ev.points} очка навыков`;
+      this.addNotice(`Уровень ${ev.level}! +${points} — кнопка «Улучшения» (U)`);
+      // Игра под деревом навыков идёт дальше: новые очки сразу видны в окне.
+      if (this.skillTree.visible) this.skillTree.rebuild();
     }
-    if (ev.type === 'autoUpgrade') this.addNotice(`Автоулучшение: ${describeUpgrade(this.world, ev.id).title}`);
+    if (ev.type === 'artifact') this.addNotice(`Археолог: бур нашёл артефакт! +${formatNumber(ev.xp)} опыта`);
     if (ev.type === 'obstacleCleared') {
       this.tweens.add({ targets: this.moneyPanel, scale: 1.08, duration: 160, yoyo: true, ease: 'Quad.easeOut' });
     }
@@ -441,40 +561,70 @@ export class UIScene extends Phaser.Scene {
     this.pendingNotice = this.pendingNotice ? `${this.pendingNotice}\n${text}` : text;
   }
 
-  /** Кнопка «Улучшения» и уведомления о новых уровнях. */
-  private updateUpgrades(world: World): void {
-    const pending = world.upgradeChoices ? world.pendingLevelUps : 0;
-    if (pending !== this.upgradesShown) {
-      if (pending > this.upgradesShown && this.upgradesShown >= 0) {
-        this.tweens.add({ targets: this.upgradeButton.container, scale: 1.1, duration: 200, yoyo: true, repeat: 3 });
-      }
-      this.upgradesShown = pending;
-      this.upgradeButton.label.setText(`Улучшения: ${pending} (U)`);
-      this.upgradeButton.container.setVisible(pending > 0);
-    }
-    // Окно открыто, а выбирать уже нечего (например, включили автоулучшения) — закрываем.
-    if (this.cards.visible && !world.upgradeChoices) this.closeUpgrades();
-    if (this.pendingNotice && !this.cards.visible) {
-      this.showNotice(this.pendingNotice);
-      this.pendingNotice = '';
-    }
-  }
-
-  /** Открыть окно выбора улучшений (кнопка «Улучшения» или U). Пока оно открыто, мир на паузе. */
+  /** Открыть дерево навыков (кнопка «Улучшения» или U). Игра идёт, но управление картой заблокировано. */
   openUpgrades(): void {
-    if (this.cards.visible || !this.world.upgradeChoices) return;
+    if (this.skillTree.visible) return;
     this.recipePicker.hide();
     this.recipeBook.hide();
+    this.colorPicker.hide();
     this.buildMenu.setOpen(false);
     this.world.upgradeMenuOpen = true;
-    this.cards.show(this.world);
+    this.skillTree.show(this.world);
     Sound.click();
   }
 
-  /** Закрыть окно выбора: оставшиеся выборы ждут на кнопке «Улучшения». */
+  /** Закрыть дерево навыков: неистраченные очки остаются на кнопке «Улучшения». */
   private closeUpgrades(): void {
-    this.cards.hide();
+    this.skillTree.hide();
     this.world.upgradeMenuOpen = false;
+  }
+
+  /** Покупка секции улучшения в дереве навыков. */
+  private buyUpgrade(id: string): void {
+    const w = this.world;
+    if (!w.buyUpgrade(id)) {
+      Sound.error();
+      return;
+    }
+    track('upgrade_selected', { upgrade_id: id, level: w.level, phase: w.phase, play_time_sec: Math.round(w.playTime), auto: false });
+    Sound.click();
+    this.skillTree.rebuild();
+  }
+
+  /** Выбор цвета ленты: запоминается в сцене игры, кнопка показывает выбранный цвет. */
+  private pickColor(color: number): void {
+    this.gameScene.beltColor = color;
+    this.colorPicker.hide();
+    this.updateColorButton();
+    Sound.click();
+  }
+
+  private toggleColorPicker(): void {
+    Sound.click();
+    if (this.colorPicker.visible) {
+      this.colorPicker.hide();
+      return;
+    }
+    const b = this.colorButton.container;
+    this.colorPicker.show(b.x + BTN_W / 2, b.y, this.gameScene.beltColor);
+  }
+
+  private updateColorButton(): void {
+    const c = BELT_COLORS[this.gameScene.beltColor];
+    // Серый образец слился бы с кнопкой — у стандартного цвета иконка красится как текст.
+    this.colorButton.setLabel(`Цвет: ${c.name}`, 'icon_color', this.gameScene.beltColor === 0 ? undefined : c.chevron);
+  }
+
+  private toggleQuickDelete(): void {
+    setQuickDeleteOn(!isQuickDeleteOn());
+    this.updateQuickDeleteButton();
+    Sound.click();
+  }
+
+  private updateQuickDeleteButton(): void {
+    const on = isQuickDeleteOn();
+    this.quickDeleteButton.setLabel(`Быстрое удаление: ${on ? 'вкл' : 'выкл'}`, on ? 'icon_check_on' : 'icon_check_off');
+    this.quickDeleteButton.setActive(on);
   }
 
   private pickBuilding(type: BuildingType): void {
@@ -527,13 +677,14 @@ export class UIScene extends Phaser.Scene {
   // ---------------------------------------------------------------------------
 
   toggleBuildMenu(): void {
-    if (this.cards.visible) return;
+    if (this.skillTree.visible) return;
+    this.colorPicker.hide();
     this.buildMenu.toggle();
   }
 
   /** Справочник рецептов: открыть или закрыть (пока выбирается улучшение — нельзя). */
   toggleRecipeBook(): void {
-    if (this.cards.visible) return;
+    if (this.skillTree.visible) return;
     Sound.click();
     if (this.recipeBook.visible) {
       this.recipeBook.hide();
@@ -546,8 +697,12 @@ export class UIScene extends Phaser.Scene {
 
   /** Закрывает верхнее открытое окно. Возвращает false, если закрывать было нечего. */
   closePanels(): boolean {
-    if (this.cards.visible) {
+    if (this.skillTree.visible) {
       this.closeUpgrades();
+      return true;
+    }
+    if (this.colorPicker.visible) {
+      this.colorPicker.hide();
       return true;
     }
     if (this.recipeBook.visible) {

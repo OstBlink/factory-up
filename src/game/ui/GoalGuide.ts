@@ -37,9 +37,12 @@ export class GoalGuide {
     this.container.add([this.ring, this.bg, this.rows]);
   }
 
-  /** Показываем после обучения; при смене задания перестраиваем и привлекаем внимание. */
-  update(world: World): void {
-    const visible = world.tutorial >= 3;
+  /**
+   * Показываем, когда на этом месте нет плашки обучения (hidden) и игрок уже знает базу (после первого задания);
+   * при смене задания перестраиваем и привлекаем внимание.
+   */
+  update(world: World, hidden: boolean): void {
+    const visible = !hidden && world.goalsDone >= 1;
     this.container.setVisible(visible);
     if (!visible || world.goal.item === this.shownItem) return;
     this.collapsed = false;

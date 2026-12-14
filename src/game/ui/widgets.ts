@@ -33,26 +33,70 @@ export interface Button {
   label: Phaser.GameObjects.Text;
   setActive(active: boolean): void;
   setEnabled(enabled: boolean): void;
+  /** Новая надпись и иконка. `iconColor` — свой цвет иконки (иначе она красится как текст). */
+  setLabel(text: string, icon?: string, iconColor?: number): void;
 }
+
+/** Анимация появления и исчезновения окон и всплывающих кнопок: длительность, мс, и сдвиг снизу, px. */
+export const POPUP_MS = 160;
+export const POPUP_SLIDE = 12;
+
+/** Плавно показать: объект проявляется и «всплывает» снизу на место y. */
+export function popIn(scene: Phaser.Scene, target: Phaser.GameObjects.Container, y: number): void {
+  scene.tweens.killTweensOf(target);
+  target.setVisible(true).setAlpha(0).setY(y + POPUP_SLIDE);
+  scene.tweens.add({ targets: target, alpha: 1, y, duration: POPUP_MS, ease: 'Cubic.easeOut' });
+}
+
+/** Плавно спрятать: объект гаснет и уходит вниз от места y, затем скрывается (и возвращается на y). */
+export function popOut(scene: Phaser.Scene, target: Phaser.GameObjects.Container, y: number): void {
+  scene.tweens.killTweensOf(target);
+  scene.tweens.add({
+    targets: target, alpha: 0, y: y + POPUP_SLIDE, duration: POPUP_MS, ease: 'Cubic.easeIn',
+    onComplete: () => target.setVisible(false).setY(y),
+  });
+}
+
+/** Размер иконки на кнопке и отступ от неё до текста, px. Иконки рисуются в `BootScene` (`icon_*`). */
+const BUTTON_ICON_SIZE = 18;
+const BUTTON_ICON_GAP = 8;
 
 /** Кнопка с подсветкой при наведении. Координаты — левый верхний угол. */
 export function makeButton(
-  scene: Phaser.Scene, text: string, w: number, h: number, onClick: () => void, fontSize = 14,
+  scene: Phaser.Scene, text: string, w: number, h: number, onClick: () => void, fontSize = 14, icon?: string,
 ): Button {
   const container = scene.add.container(0, 0);
   const bg = scene.add.rectangle(0, 0, w, h, 0x222731, 1).setOrigin(0, 0).setStrokeStyle(1, COLORS.panelBorder);
   bg.setRounded(8);
   const label = scene.add.text(w / 2, h / 2, text, textStyle(fontSize)).setOrigin(0.5);
-  container.add([bg, label]);
+  const iconImg = scene.add.image(0, 0, icon ?? 'px').setDisplaySize(BUTTON_ICON_SIZE, BUTTON_ICON_SIZE);
+  container.add([bg, iconImg, label]);
 
   let active = false;
   let enabled = true;
+  let iconTint: number | undefined;
+  // Иконка и текст вместе стоят по центру кнопки.
+  const arrange = () => {
+    iconImg.setVisible(icon !== undefined);
+    if (icon === undefined) {
+      label.setOrigin(0.5).setPosition(w / 2, h / 2);
+      return;
+    }
+    const gap = label.text === '' ? 0 : BUTTON_ICON_GAP;
+    const left = (w - (BUTTON_ICON_SIZE + gap + label.width)) / 2;
+    iconImg.setPosition(left + BUTTON_ICON_SIZE / 2, h / 2);
+    label.setOrigin(0, 0.5).setPosition(left + BUTTON_ICON_SIZE + gap, h / 2);
+  };
   const paint = (hover: boolean) => {
     const fill = !enabled ? 0x1a1d24 : active ? 0x3a2c12 : hover ? 0x2c3240 : 0x222731;
     bg.setFillStyle(fill, 1);
     bg.setStrokeStyle(active ? 2 : 1, active ? COLORS.accent : COLORS.panelBorder);
-    label.setColor(!enabled ? COLORS.textDim : active ? COLORS.accentText : COLORS.text);
+    const color = !enabled ? COLORS.textDim : active ? COLORS.accentText : COLORS.text;
+    label.setColor(color);
+    iconImg.setTint(iconTint ?? Phaser.Display.Color.HexStringToColor(color).color);
   };
+  arrange();
+  paint(false);
 
   bg.setInteractive({ useHandCursor: true });
   bg.on('pointerover', () => paint(true));
@@ -71,6 +115,14 @@ export function makeButton(
     },
     setEnabled(value: boolean) {
       enabled = value;
+      paint(false);
+    },
+    setLabel(value: string, newIcon?: string, iconColor?: number) {
+      label.setText(value);
+      icon = newIcon;
+      if (icon !== undefined) iconImg.setTexture(icon).setDisplaySize(BUTTON_ICON_SIZE, BUTTON_ICON_SIZE);
+      iconTint = iconColor;
+      arrange();
       paint(false);
     },
   };

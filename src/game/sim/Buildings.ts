@@ -1,10 +1,12 @@
 // Производственные здания: порты (входы/выход), приём предметов, цикл производства, выталкивание продукции.
 
-import { BUFFER_MAX, BUILDINGS, DRILL_BASE_OUTPUT, DRILL_CYCLE_TIME, RECIPES, TICKS_PER_SECOND } from '../balance';
+import {
+  BUFFER_MAX, BUILDINGS, DRILL_BASE_OUTPUT, DRILL_CYCLE_TIME, PORT_LAYOUT, RECIPES, STABILIZED_CYCLE_TIME, TICKS_PER_SECOND,
+} from '../balance';
 import type { Recipe } from '../balance';
 import { canEnter, entryRoom, insertItem, makeItem, stepLength } from './Belts';
-import { outputBonus, speedMultiplier } from './Progression';
-import { DX, DY, opposite } from './types';
+import { hasLegendary, outputBonus, rollArtifact, speedMultiplier } from './Progression';
+import { DX, DY, opposite, turnLeft, turnRight } from './types';
 import type { Dir, ItemId, Machine, MachineType } from './types';
 import type { World } from './World';
 
@@ -17,10 +19,7 @@ export function getRecipe(id: string | null): Recipe | null {
   return RECIPES.find((r) => r.id === id) ?? null;
 }
 
-/**
- * Клетка порта на стороне side: всегда центр этой стороны здания.
- * Передняя сторона (m.dir) — выход, остальные три — входы.
- */
+/** Клетка в середине стороны side здания (на краю, внутри здания). */
 export function portCell(m: { x: number; y: number; size: number }, side: Dir): { x: number; y: number } {
   const half = (m.size - 1) / 2;
   switch (side) {
@@ -31,10 +30,49 @@ export function portCell(m: { x: number; y: number; size: number }, side: Dir): 
   }
 }
 
-/** Клетка снаружи выходного порта — туда здание выталкивает продукцию. */
-export function outputTarget(m: Machine): { x: number; y: number } {
-  const p = portCell(m, m.dir);
-  return { x: p.x + DX[m.dir], y: p.y + DY[m.dir] };
+/** Порт здания: клетка на краю здания и сторона, через которую идут предметы. */
+export interface Port {
+  x: number;
+  y: number;
+  side: Dir;
+}
+
+/** Порты на стороне side со смещениями offsets от её середины (смещение — вдоль стороны). */
+function portsOnSide(m: { x: number; y: number; size: number }, side: Dir, offsets: number[]): Port[] {
+  const c = portCell(m, side);
+  const along = turnRight(side);
+  return offsets.map((k) => ({ x: c.x + DX[along] * k, y: c.y + DY[along] * k, side }));
+}
+
+/** Раскладка портов по размеру здания (см. PORT_LAYOUT). */
+function layout(size: number): { out: number[]; back: number[]; side: number[] } {
+  return PORT_LAYOUT[size] ?? { out: [0], back: [0], side: [0] };
+}
+
+/** Выходы здания: клетки на передней стороне (dir). */
+export function outputPorts(m: { x: number; y: number; size: number; dir: Dir }): Port[] {
+  return portsOnSide(m, m.dir, layout(m.size).out);
+}
+
+/** Входы здания: сзади и по бокам. У бура входов нет. */
+export function inputPorts(m: { x: number; y: number; size: number; dir: Dir; type: MachineType }): Port[] {
+  if (m.type === 'drill') return [];
+  const l = layout(m.size);
+  return [
+    ...portsOnSide(m, opposite(m.dir), l.back),
+    ...portsOnSide(m, turnLeft(m.dir), l.side),
+    ...portsOnSide(m, turnRight(m.dir), l.side),
+  ];
+}
+
+/** Клетка снаружи порта — куда выход кладёт предмет или откуда во вход приходит лента. */
+export function outsidePort(p: Port): { x: number; y: number } {
+  return { x: p.x + DX[p.side], y: p.y + DY[p.side] };
+}
+
+/** Есть ли у здания вход в клетке (x, y) со стороны side. */
+export function isInputPort(m: Machine, x: number, y: number, side: Dir): boolean {
+  return inputPorts(m).some((p) => p.x === x && p.y === y && p.side === side);
 }
 
 /** Нужен ли предмет зданию: для текущего рецепта (выбор кликом) или для любого своего рецепта (авто). */
@@ -52,10 +90,7 @@ export function needsItem(m: Machine, item: ItemId): boolean {
 
 /** Примет ли здание предмет, пришедший в клетку (x, y) через сторону side. */
 export function machineAccepts(m: Machine, x: number, y: number, side: Dir, item: ItemId): boolean {
-  if (m.type === 'drill') return false;
-  if (side === m.dir) return false; // передняя сторона — это выход
-  const port = portCell(m, side);
-  if (port.x !== x || port.y !== y) return false; // принимаем только через центр стороны
+  if (!isInputPort(m, x, y, side)) return false; // принимаем только через входы (у бура их нет)
   if (!needsItem(m, item)) return false;
   return (m.inBuf[item] ?? 0) < BUFFER_MAX;
 }
@@ -73,8 +108,9 @@ function consumeInputs(m: Machine, r: Recipe): void {
 }
 
 /** Базовое время текущего цикла, сек. */
-export function cycleTime(m: Machine): number {
+export function cycleTime(world: World, m: Machine): number {
   if (m.type === 'drill') return DRILL_CYCLE_TIME;
+  if (hasLegendary(world, 'stabilization')) return STABILIZED_CYCLE_TIME;
   return getRecipe(m.cycleRecipe)?.time ?? 1;
 }
 
@@ -122,6 +158,7 @@ function finishCycle(world: World, m: Machine): void {
   if (m.type === 'drill') {
     item = m.ore;
     count = DRILL_BASE_OUTPUT;
+    rollArtifact(world);
   } else {
     const r = getRecipe(m.cycleRecipe);
     item = r ? r.output : null;
@@ -132,24 +169,37 @@ function finishCycle(world: World, m: Machine): void {
   for (let i = 0; i < count; i++) m.outBuf.push(item);
 }
 
-/** Выталкивает один готовый предмет через выходной порт, если снаружи его примут. */
+/**
+ * Выталкивает готовые предметы через выходы. Выходов может быть несколько: раздаём по кругу,
+ * начиная со следующего после прошлого, — так подключённые ленты получают поровну.
+ * Выход, у которого нет приёмника или нет места, пропускается.
+ */
 function pushOutput(world: World, m: Machine): void {
-  if (m.outBuf.length === 0) return;
+  const ports = outputPorts(m);
+  for (let k = 0; k < ports.length && m.outBuf.length > 0; k++) {
+    const index = (m.nextOut + k) % ports.length;
+    if (pushTo(world, m, ports[index])) m.nextOut = (index + 1) % ports.length;
+  }
+}
+
+/** Отдаёт первый предмет выходного буфера через порт, если снаружи его примут. */
+function pushTo(world: World, m: Machine, port: Port): boolean {
   const item = m.outBuf[0];
-  const t = outputTarget(m);
-  const side = opposite(m.dir);
+  const t = outsidePort(port);
+  const side = opposite(port.side);
   const room = entryRoom(world, t.x, t.y, side, item);
-  if (!canEnter(room)) return;
+  if (!canEnter(room)) return false;
   m.outBuf.shift();
   // Предмет мог выйти в любой момент тика, поэтому ставим его не дальше одного шага от края:
   // так интервал между предметами на ленте получается ровным и пропускная способность не теряется.
   insertItem(world, t.x, t.y, side, makeItem(world, item, t.x, t.y, side), Math.min(room, stepLength(world)));
+  return true;
 }
 
 /** Один тик здания. Длительность цикла = время рецепта / множитель скорости. */
 export function updateMachine(world: World, m: Machine): void {
   if (m.busy) {
-    m.progress += speedMultiplier(world, m.type) / (cycleTime(m) * TICKS_PER_SECOND);
+    m.progress += speedMultiplier(world, m.type) / (cycleTime(world, m) * TICKS_PER_SECOND);
     if (m.progress >= 1) finishCycle(world, m);
   }
   if (!m.busy) tryStartCycle(m);

@@ -2,7 +2,9 @@
 // второй вариант Г или обход по свободным клеткам с наименьшим числом поворотов.
 
 import { BELT_ROUTE_TURN_COST, MAP_H, MAP_W } from '../balance';
-import { outputTarget, portCell } from './Buildings';
+import { beltShape } from './Belts';
+import { inputPorts, outputPorts, outsidePort } from './Buildings';
+import { isUnlocked } from './Progression';
 import { DX, DY, opposite } from './types';
 import type { Dir } from './types';
 import type { World } from './World';
@@ -42,6 +44,20 @@ export function lPath(sx: number, sy: number, ex: number, ey: number, horizontal
   return cells;
 }
 
+/**
+ * Пересекает ли протяжка в клетке path[i] чужую ленту по мосту (мосты ставятся сами, если открыты):
+ * в клетке прямая лента поперёк протяжки или уже стоит мост, а протяжка проходит клетку насквозь, не поворачивая.
+ */
+export function crossesByBridge(world: World, path: PathCell[], i: number): boolean {
+  if (i === 0 || i === path.length - 1 || !isUnlocked(world, 'bridge')) return false;
+  const c = path[i];
+  if (path[i - 1].dir !== c.dir) return false; // на повороте мост не поставить
+  const cell = world.cellAt(c.x, c.y);
+  if (cell === null || cell === 'base') return false;
+  if (cell.kind === 'bridge') return true;
+  return cell.kind === 'belt' && (cell.dir + c.dir) % 2 === 1 && beltShape(world, cell) === 'straight';
+}
+
 /** Можно ли положить ленту в клетку: место свободно или там уже лента (у неё сменится направление). */
 export function canLayBelt(world: World, x: number, y: number): boolean {
   const cell = world.cellAt(x, y);
@@ -52,29 +68,26 @@ export function canLayBelt(world: World, x: number, y: number): boolean {
 /**
  * «Прилипание» конца ленты к порту здания, если курсор над зданием.
  * Возвращает клетку снаружи порта и направление ленты в ней, или null, если курсор не над зданием.
- *  start — лента начинается у здания: клетка перед оранжевым выходом, лента смотрит от здания;
+ *  start — лента начинается у здания: клетка перед ближайшим к курсору оранжевым выходом, лента смотрит от здания;
  *  end   — лента приходит в здание: клетка перед ближайшим зелёным входом, лента смотрит в здание.
- * При равном расстоянии выбирается вход, который ближе к началу протяжки (fromX, fromY).
+ * При равном расстоянии выбирается порт, который ближе к началу протяжки (fromX, fromY).
  */
 export function snapToPort(
   world: World, x: number, y: number, role: 'start' | 'end', fromX = x, fromY = y,
 ): PathCell | null {
   const m = world.cellAt(x, y);
   if (m === null || m === 'base' || m.kind !== 'machine') return null;
-  if (role === 'start') return { ...outputTarget(m), dir: m.dir };
-  if (m.type === 'drill') return null; // у бура нет входов
+  const ports = role === 'start' ? outputPorts(m) : inputPorts(m);
 
   let best: PathCell | null = null;
   let bestScore = Infinity;
-  for (const side of [0, 1, 2, 3] as Dir[]) {
-    if (side === m.dir) continue; // передняя сторона — выход
-    const p = portCell(m, side);
-    const outside = { x: p.x + DX[side], y: p.y + DY[side] };
+  for (const p of ports) {
+    const outside = outsidePort(p);
     // Главное — близость к курсору; расстояние до начала протяжки только разбивает ничьи.
     const score = 1000 * (Math.abs(p.x - x) + Math.abs(p.y - y)) + Math.abs(outside.x - fromX) + Math.abs(outside.y - fromY);
     if (score < bestScore) {
       bestScore = score;
-      best = { ...outside, dir: opposite(side) };
+      best = { ...outside, dir: role === 'start' ? p.side : opposite(p.side) };
     }
   }
   return best;
@@ -99,7 +112,7 @@ export function planBeltRoute(world: World, sx: number, sy: number, ex: number, 
 /** Все клетки пути, кроме первой и последней, можно занять лентой. */
 function middleIsFree(world: World, path: PathCell[]): boolean {
   for (let i = 1; i < path.length - 1; i++) {
-    if (!canLayBelt(world, path[i].x, path[i].y)) return false;
+    if (!canLayBelt(world, path[i].x, path[i].y) && !crossesByBridge(world, path, i)) return false;
   }
   return true;
 }

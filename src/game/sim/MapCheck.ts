@@ -2,19 +2,16 @@
 // и от каждого месторождения можно дотянуть ленту до базы (поиск в ширину по свободным клеткам).
 
 import { BASE_SIZE, BASE_X, BASE_Y, DEPOSITS, DEPOSIT_SIZE, OBSTACLES, TUTORIAL_DEPOSIT } from '../balance';
-import { portCell } from './Buildings';
+import { outputPorts, outsidePort } from './Buildings';
 import { DX, DY } from './types';
 import type { Dir } from './types';
 import { TERRAIN_FREE, World } from './World';
 
 const SIDES: Dir[] = [0, 1, 2, 3];
 
-/** Клетки снаружи выходного порта бура на месторождении — для всех 4 поворотов. */
+/** Клетки снаружи выходов бура на месторождении — для всех 4 поворотов. */
 function drillOutputCells(d: { x: number; y: number }): { x: number; y: number }[] {
-  return SIDES.map((side) => {
-    const p = portCell({ x: d.x, y: d.y, size: DEPOSIT_SIZE }, side);
-    return { x: p.x + DX[side], y: p.y + DY[side] };
-  });
+  return SIDES.flatMap((dir) => outputPorts({ x: d.x, y: d.y, size: DEPOSIT_SIZE, dir }).map(outsidePort));
 }
 
 function isFree(world: World, x: number, y: number): boolean {

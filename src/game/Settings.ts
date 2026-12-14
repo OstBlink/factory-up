@@ -1,23 +1,23 @@
-// Настройки игрока, которые живут между играми (localStorage): автоулучшения.
+// Настройки игрока, которые живут между играми (localStorage): быстрое удаление конвейеров.
 // Звук хранится отдельно, в Sound.ts.
 
-const AUTO_UPGRADE_KEY = 'factory-auto-upgrade';
+const QUICK_DELETE_KEY = 'factory-quick-delete';
 
-/** Подсказка к переключателю автоулучшений (меню паузы и окно выбора улучшений). */
-export const AUTO_UPGRADE_HINT = 'Улучшения за новые уровни выбираются сами — случайно, но равномерно. Ты увидишь только уведомление';
+/** Подсказка к переключателю быстрого удаления (над кнопкой «Удаление»). */
+export const QUICK_DELETE_HINT = 'Клик по конвейеру удаляет всю его цепочку: от начала до первого здания, сплиттера или объединителя';
 
-/** Включены ли автоулучшения (по умолчанию — нет, игрок выбирает сам). */
-export function isAutoUpgradeOn(): boolean {
+/** Включено ли быстрое удаление (по умолчанию — нет: удаляется одна клетка). */
+export function isQuickDeleteOn(): boolean {
   try {
-    return localStorage.getItem(AUTO_UPGRADE_KEY) === 'on';
+    return localStorage.getItem(QUICK_DELETE_KEY) === 'on';
   } catch {
     return false;
   }
 }
 
-export function setAutoUpgradeOn(on: boolean): void {
+export function setQuickDeleteOn(on: boolean): void {
   try {
-    localStorage.setItem(AUTO_UPGRADE_KEY, on ? 'on' : 'off');
+    localStorage.setItem(QUICK_DELETE_KEY, on ? 'on' : 'off');
   } catch {
     // нет доступа к хранилищу — настройка действует до перезагрузки
   }

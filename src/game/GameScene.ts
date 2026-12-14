@@ -4,25 +4,29 @@
 import Phaser from 'phaser';
 import {
   AUTOSAVE_INTERVAL, BASE_SIZE, BASE_X, BASE_Y, BUILDINGS, CAMERA_EDGE_MARGIN, CAMERA_MAX_ZOOM, CAMERA_PAN_SPEED, CAMERA_ZOOM_STEP,
-  CELL, COLORS, DEPOSITS, DEPOSIT_SIZE, ITEMS, MAP_H, MAP_W, TICKS_PER_SECOND, TUTORIAL_DEPOSIT, TUTORIAL_LAST_HINT_TIME,
+  CELL, COLORS, DEPOSITS, DEPOSIT_SIZE, ITEMS, MAP_H, MAP_W, TICKS_PER_SECOND, TUTORIAL_CONTROLS_TIME, TUTORIAL_DEPOSIT,
+  TUTORIAL_LAST_HINT_TIME,
 } from './balance';
 import { checkMap } from './sim/MapCheck';
 import { clearSave, loadGame, saveGame } from './sim/Save';
 import type { CameraState } from './sim/Save';
-import { canLayBelt, planBeltRoute, snapToPort } from './sim/BeltRoute';
+import { beltTexture } from './BootScene';
+import { canLayBelt, crossesByBridge, planBeltRoute, snapToPort } from './sim/BeltRoute';
 import type { PathCell } from './sim/BeltRoute';
 import { beltShape } from './sim/Belts';
-import { outputTarget } from './sim/Buildings';
+import { outputPorts, outsidePort } from './sim/Buildings';
+import { TUTORIAL } from './sim/Tutorial';
 import { checkPlaceOverBelts, overBeltPlacement } from './sim/OverBelts';
 import { isMachineType, opposite, turnRight } from './sim/types';
 import type { Belt, BuildingType, Dir, GameEvent, Machine, PlaceCheck } from './sim/types';
 import { World } from './sim/World';
+import { isQuickDeleteOn } from './Settings';
 import { Sound } from './Sound';
 import { setGameContext, track } from './Telemetry';
 import type { TelemetryParams } from './Telemetry';
 import type { UIScene } from './UIScene';
 import { formatNumber } from './ui/widgets';
-import { BELT_TEXTURE, DEPTH, WorldView, createPortArrows } from './WorldView';
+import { DEPTH, WorldView, createPortArrows } from './WorldView';
 
 export type Mode = 'normal' | 'build' | 'belt' | 'delete';
 
@@ -70,6 +74,8 @@ export class GameScene extends Phaser.Scene {
   rotation: Dir = 2;
   /** Пока игрок не нажал R, бур сам поворачивается выходом к базе. */
   private drillAutoDir = true;
+  /** Цвет новых лент (индекс в BELT_COLORS); клик по ленте другого цвета перекрашивает её. */
+  beltColor = 0;
 
   // --- симуляция ---
   private acc = 0;
@@ -94,6 +100,8 @@ export class GameScene extends Phaser.Scene {
   private ghost: Phaser.GameObjects.Container | null = null;
   private ghostKey = '';
   private beltGhosts: Phaser.GameObjects.Image[] = [];
+  /** Мосты, которые протяжка поставит сама поверх пересекаемых лент (для «призрака»). */
+  private bridgeGhosts: Phaser.GameObjects.Image[] = [];
   /** Последний рассчитанный путь протяжки — пересчитываем, только если что-то изменилось. */
   private routeKey = '';
   private route: PathCell[] = [];
@@ -115,6 +123,7 @@ export class GameScene extends Phaser.Scene {
     this.ghost = null;
     this.ghostKey = '';
     this.beltGhosts = [];
+    this.bridgeGhosts = [];
     this.routeKey = '';
     this.route = [];
     this.hoverX = -1;
@@ -147,8 +156,8 @@ export class GameScene extends Phaser.Scene {
     window.addEventListener('beforeunload', this.onUnload);
     this.events.once('shutdown', () => window.removeEventListener('beforeunload', this.onUnload));
 
-    if (this.world.tutorial === 0 && !this.savedCamera) this.time.delayedCall(700, () => this.showTutorialTarget());
-    if (this.world.tutorial === 2) this.scheduleTutorialEnd();
+    if (this.world.tutorial === TUTORIAL.drill && !this.savedCamera) this.time.delayedCall(700, () => this.showTutorialTarget());
+    this.scheduleTutorialStep(this.world.tutorial);
 
     track('game_start', { mode: loaded ? 'continue' : 'new', level: this.world.level, phase: this.world.phase });
     setGameContext(() => this.telemetryContext());
@@ -178,17 +187,12 @@ export class GameScene extends Phaser.Scene {
     this.moveCameraByKeys(delta);
 
     // Фиксированный шаг: накапливаем время и делаем столько тиков, сколько «набежало».
-    let alpha = 1;
-    if (this.world.isPaused()) {
-      this.acc = 0;
-    } else {
-      this.acc += Math.min(delta, 250) / 1000;
-      while (this.acc >= TICK && !this.world.isPaused()) {
-        this.world.update();
-        this.acc -= TICK;
-      }
-      alpha = this.world.isPaused() ? 1 : this.acc / TICK;
+    this.acc += Math.min(delta, 250) / 1000;
+    while (this.acc >= TICK) {
+      this.world.update();
+      this.acc -= TICK;
     }
+    const alpha = this.acc / TICK;
 
     this.handleSimEvents(delta);
     this.view.update(time, alpha);
@@ -209,7 +213,7 @@ export class GameScene extends Phaser.Scene {
       if (ev.type === 'currencyRetired') Sound.levelUp();
       if (ev.type === 'levelUp' || ev.type === 'phase') Sound.levelUp();
       if (ev.type === 'unlock') this.time.delayedCall(300, () => Sound.unlock());
-      if (ev.type === 'tutorial' && ev.step === 2) this.scheduleTutorialEnd();
+      if (ev.type === 'tutorial') this.scheduleTutorialStep(ev.step);
       this.trackSimEvent(ev);
       this.events.emit('sim', ev);
     }
@@ -231,9 +235,6 @@ export class GameScene extends Phaser.Scene {
     if (ev.type === 'levelUp') track('level_up', { level: ev.level, play_time_sec });
     if (ev.type === 'phase') track('phase_changed', { phase: ev.phase, level: ev.level, play_time_sec });
     if (ev.type === 'tutorial') track('tutorial_step', { step: ev.step, play_time_sec });
-    if (ev.type === 'autoUpgrade') {
-      track('upgrade_selected', { upgrade_id: ev.id, level: w.level, phase: w.phase, play_time_sec, auto: true });
-    }
     if (ev.type === 'goalDone') {
       track('goal_completed', { item: ev.item, tier: ITEMS[ev.item].tier, amount: ev.amount, goal_sec: ev.sec, level: w.level, play_time_sec });
     }
@@ -281,6 +282,7 @@ export class GameScene extends Phaser.Scene {
   }
 
   private moveCameraByKeys(delta: number): void {
+    if (this.world.upgradeMenuOpen) return; // под деревом навыков камера стоит
     const k = this.keys;
     let dx = 0;
     let dy = 0;
@@ -357,8 +359,16 @@ export class GameScene extends Phaser.Scene {
     });
   }
 
-  private scheduleTutorialEnd(): void {
-    this.time.delayedCall(TUTORIAL_LAST_HINT_TIME * 1000, () => this.world.setTutorial(3));
+  /** Поясняющие шаги обучения без действия игрока сменяются сами через несколько секунд. */
+  private scheduleTutorialStep(step: number): void {
+    if (step === TUTORIAL.controls) {
+      this.time.delayedCall(TUTORIAL_CONTROLS_TIME * 1000, () => {
+        if (this.world.tutorial === TUTORIAL.controls) this.world.setTutorial(TUTORIAL.demolish);
+      });
+    }
+    if (step === TUTORIAL.coins) {
+      this.time.delayedCall(TUTORIAL_LAST_HINT_TIME * 1000, () => this.world.setTutorial(TUTORIAL.done));
+    }
   }
 
   // ---------------------------------------------------------------------------
@@ -374,12 +384,16 @@ export class GameScene extends Phaser.Scene {
     }) as GameScene['keys'];
     kb.addCapture('TAB');
 
-    kb.on('keydown-Q', () => this.setMode(this.mode === 'belt' ? 'normal' : 'belt'));
-    kb.on('keydown-E', () => this.setMode(this.mode === 'delete' ? 'normal' : 'delete'));
-    kb.on('keydown-R', () => this.rotate());
-    kb.on('keydown-B', () => this.ui()?.toggleBuildMenu());
-    kb.on('keydown-TAB', () => this.ui()?.toggleBuildMenu());
-    kb.on('keydown-P', () => this.openPause());
+    // Пока открыто дерево навыков, игровые клавиши не работают (Esc и U его закрывают).
+    const key = (name: string, action: () => void) => kb.on(`keydown-${name}`, () => {
+      if (!this.world.upgradeMenuOpen) action();
+    });
+    key('Q', () => this.setMode(this.mode === 'belt' ? 'normal' : 'belt'));
+    key('E', () => this.setMode(this.mode === 'delete' ? 'normal' : 'delete'));
+    key('R', () => this.rotate());
+    key('B', () => this.ui()?.toggleBuildMenu());
+    key('TAB', () => this.ui()?.toggleBuildMenu());
+    key('P', () => this.openPause());
     kb.on('keydown-ESC', () => {
       // Esc по очереди: закрыть окно → выйти из режима → пауза.
       if (this.ui()?.closePanels()) return;
@@ -395,6 +409,7 @@ export class GameScene extends Phaser.Scene {
     this.input.on('pointerdown', this.onPointerDown, this);
     this.input.on('pointerup', this.onPointerUp, this);
     this.input.on('wheel', (pointer: Phaser.Input.Pointer, _over: unknown, _dx: number, dy: number) => {
+      if (this.world.upgradeMenuOpen) return; // колесо листает дерево навыков
       this.zoomAt(pointer.x, pointer.y, dy > 0 ? 1 / CAMERA_ZOOM_STEP : CAMERA_ZOOM_STEP);
     });
   }
@@ -426,21 +441,19 @@ export class GameScene extends Phaser.Scene {
     // В обычном режиме R поворачивает ленту под курсором.
     const cell = this.world.cellAt(this.hoverX, this.hoverY);
     if (this.mode === 'normal' && cell !== null && cell !== 'base' && cell.kind === 'belt') {
-      this.world.placeBelt(cell.x, cell.y, turnRight(cell.dir));
+      this.world.placeBelt(cell.x, cell.y, turnRight(cell.dir), cell.color);
     }
   }
 
   private onPointerDown(pointer: Phaser.Input.Pointer): void {
+    if (this.world.upgradeMenuOpen) return; // под деревом навыков карта не управляется
     const cell = this.pointerCell(pointer);
-    if (pointer.middleButtonDown()) {
+    // ПКМ — перетаскивание камеры (колесо — только зум).
+    if (pointer.rightButtonDown()) {
       this.drag = {
         kind: 'pan', startX: 0, startY: 0, lastX: 0, lastY: 0,
         screenX: pointer.x, screenY: pointer.y, camX: this.camX, camY: this.camY, startDir: null,
       };
-      return;
-    }
-    if (pointer.rightButtonDown()) {
-      this.setMode('normal');
       return;
     }
     if (!pointer.leftButtonDown()) return;
@@ -497,7 +510,7 @@ export class GameScene extends Phaser.Scene {
     this.hoverY = cell.y;
 
     if (this.drag?.kind === 'pan') {
-      if (!pointer.middleButtonDown()) {
+      if (!pointer.rightButtonDown()) {
         this.drag = null;
       } else {
         this.camX = this.drag.camX - (pointer.x - this.drag.screenX) / this.zoom;
@@ -620,8 +633,8 @@ export class GameScene extends Phaser.Scene {
     const hovered = machineAt(hx, hy);
     if (hovered && startDir !== null) {
       // Курсор ещё над зданием, от выхода которого начата протяжка: это клик — одна клетка у выхода.
-      const out = outputTarget(hovered);
-      if (out.x === sx && out.y === sy) return { cells: [{ x: sx, y: sy, dir: startDir }], target: hovered };
+      const fromHovered = outputPorts(hovered).map(outsidePort).some((o) => o.x === sx && o.y === sy);
+      if (fromHovered) return { cells: [{ x: sx, y: sy, dir: startDir }], target: hovered };
     }
     const end = snapToPort(this.world, hx, hy, 'end', sx, sy);
     const path = this.currentRoute(sx, sy, end ? end.x : hx, end ? end.y : hy, startDir ?? this.rotation);
@@ -631,15 +644,25 @@ export class GameScene extends Phaser.Scene {
     return { cells: [...path.slice(0, -1), last], target: hovered };
   }
 
-  /** Ставит ленту по пути протяжки (или одну клетку при простом клике). */
+  /**
+   * Ставит ленту по пути протяжки (или одну клетку при простом клике). Чужие ленты поперёк пути
+   * пересекаются мостом (если мосты открыты). Клик по ленте другого цвета только перекрашивает её.
+   */
   private placeBeltPath(path: PathCell[]): void {
+    if (path.length === 1 && this.world.recolorBelt(path[0].x, path[0].y, this.beltColor)) {
+      Sound.click();
+      return;
+    }
     let placed = 0;
     let firstError = '';
-    for (const c of path) {
-      const r = this.world.placeBelt(c.x, c.y, c.dir);
+    path.forEach((c, i) => {
+      const crossing = crossesByBridge(this.world, path, i);
+      const cell = this.world.cellAt(c.x, c.y);
+      if (crossing && cell !== null && cell !== 'base' && cell.kind === 'bridge') return; // мост уже стоит
+      const r = crossing ? this.world.placeBridgeOver(c.x, c.y, c.dir) : this.world.placeBelt(c.x, c.y, c.dir, this.beltColor);
       if (r.ok) placed++;
       else if (!firstError) firstError = r.reason;
-    }
+    });
     if (path.length > 1) this.rotation = path[path.length - 1].dir;
     if (firstError) {
       this.hint(firstError);
@@ -660,6 +683,11 @@ export class GameScene extends Phaser.Scene {
       else if (explain && this.world.depositAt(x, y) >= 0) this.hint('Месторождение удалить нельзя');
       return;
     }
+    // Быстрое удаление: клик по ленте убирает всю её цепочку (протяжка по-прежнему удаляет по клетке).
+    if (explain && cell.kind === 'belt' && isQuickDeleteOn()) {
+      if (this.world.removeBeltChain(x, y) > 0) Sound.remove();
+      return;
+    }
     if (this.world.remove(x, y)) {
       Sound.remove();
       this.events.emit('removed', cell.id);
@@ -677,6 +705,7 @@ export class GameScene extends Phaser.Scene {
   private updateGhost(overUi: boolean): void {
     this.hoverRect.setVisible(false);
     for (const g of this.beltGhosts) g.setVisible(false);
+    for (const g of this.bridgeGhosts) g.setVisible(false);
     if (this.ghost) this.ghost.setVisible(false);
     if (overUi && !this.drag) return;
 
@@ -705,17 +734,26 @@ export class GameScene extends Phaser.Scene {
         this.hoverRect.setPosition(t.x * CELL, t.y * CELL).setSize(t.size * CELL, t.size * CELL)
           .setStrokeStyle(2, COLORS.accent, 0.9).setVisible(true);
       }
+      let bridges = 0;
       path.forEach((c, i) => {
         if (i >= this.beltGhosts.length) {
-          this.beltGhosts.push(this.add.image(0, 0, 'belt0').setDepth(DEPTH.ghost).setAlpha(0.7));
+          this.beltGhosts.push(this.add.image(0, 0, beltTexture('straight', 0, 0)).setDepth(DEPTH.ghost).setAlpha(0.7));
+        }
+        // Пересечение чужой ленты: на этом месте встанет мост.
+        if (crossesByBridge(this.world, path, i)) {
+          if (bridges >= this.bridgeGhosts.length) {
+            this.bridgeGhosts.push(this.add.image(0, 0, 'bridge').setDepth(DEPTH.ghost).setAlpha(0.8));
+          }
+          this.bridgeGhosts[bridges++].setPosition((c.x + 0.5) * CELL, (c.y + 0.5) * CELL).setTint(0x9cffaa).setVisible(true);
+          return;
         }
         // Форма — по тому же правилу, что у настоящей ленты: вход от предыдущей клетки пути
         // плюс то, что уже подаёт в эту клетку (например, выход бура сбоку от первой клетки).
-        const virtual: Belt = { kind: 'belt', id: -1, x: c.x, y: c.y, dir: c.dir, items: [] };
+        const virtual: Belt = { kind: 'belt', id: -1, x: c.x, y: c.y, dir: c.dir, color: this.beltColor, items: [] };
         const shape = beltShape(this.world, virtual, i > 0 ? opposite(path[i - 1].dir) : null);
         const ok = canLayBelt(this.world, c.x, c.y);
         this.beltGhosts[i]
-          .setTexture(`${BELT_TEXTURE[shape]}0`)
+          .setTexture(beltTexture(shape, this.beltColor, 0))
           .setPosition((c.x + 0.5) * CELL, (c.y + 0.5) * CELL)
           .setAngle(c.dir * 90)
           .setTint(ok ? 0x9cffaa : 0xff6b6b)
@@ -756,7 +794,7 @@ export class GameScene extends Phaser.Scene {
     c.add(this.add.rectangle(0, 0, size * CELL, size * CELL).setOrigin(0, 0));
     if (isMachineType(type)) {
       c.add(this.add.image(center, center, `bld_${type}`));
-      c.add(createPortArrows(this, 0, 0, size, dir, type !== 'drill', DEPTH.ghost).map((p) => p.img));
+      c.add(createPortArrows(this, { x: 0, y: 0, size, dir, type }, DEPTH.ghost).map((p) => p.img));
     } else {
       const img = this.add.image(center, center, type);
       if (type !== 'bridge') img.setAngle(dir * 90);

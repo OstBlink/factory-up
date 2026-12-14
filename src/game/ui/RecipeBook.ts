@@ -8,7 +8,7 @@ import { recipesFor } from '../sim/Buildings';
 import { isUnlocked } from '../sim/Progression';
 import type { ItemId, MachineType } from '../sim/types';
 import type { World } from '../sim/World';
-import { makeButton, makePanel, textStyle } from './widgets';
+import { makeButton, makePanel, popIn, popOut, textStyle } from './widgets';
 
 const COL_W = 380;
 const PAD = 16;
@@ -30,6 +30,8 @@ export class RecipeBook {
   private height = 0;
   /** Что сейчас нарисовано: уровень, предмет задания, число колонок. */
   private shownKey = '';
+  /** Открыт ли справочник (контейнер ещё виден, пока доигрывает анимация закрытия). */
+  private open = false;
 
   constructor(private scene: Phaser.Scene) {
     this.container = scene.add.container(0, 0).setVisible(false);
@@ -38,16 +40,21 @@ export class RecipeBook {
   }
 
   get visible(): boolean {
-    return this.container.visible;
+    return this.open;
   }
 
   show(world: World): void {
+    this.open = true;
     this.container.setVisible(true);
     this.update(world);
+    this.layout(this.scene.scale.width, this.scene.scale.height);
+    popIn(this.scene, this.container, this.container.y);
   }
 
   hide(): void {
-    this.container.setVisible(false);
+    if (!this.open) return;
+    this.open = false;
+    popOut(this.scene, this.container, this.container.y);
   }
 
   /** Пока справочник открыт, перерисовываем его, если изменился уровень, задание или ширина экрана. */
@@ -63,6 +70,8 @@ export class RecipeBook {
     if (this.width === 0) return;
     // Если справочник не влезает в окно, он целиком уменьшается.
     const scale = Math.min(1, (screenW - 24) / this.width, (screenH - 24) / this.height);
+    this.scene.tweens.killTweensOf(this.container);
+    this.container.setVisible(this.open).setAlpha(1);
     this.container.setScale(scale).setPosition(
       Math.round((screenW - this.width * scale) / 2),
       Math.round((screenH - this.height * scale) / 2),

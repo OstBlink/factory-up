@@ -1,14 +1,22 @@
 // Предупреждение о заторе: красная рамка вокруг ленты, которая стоит у здания, и плашка с причиной.
-// Крестик скрывает предупреждение навсегда (запоминается в localStorage, как настройка звука).
+// Сюда же — подсказки о входе здания: рецепт не выбран, пришёл не тот ресурс.
+// Крестик скрывает такие окна навсегда (запоминается в localStorage, как настройка звука):
+// отдельно заторы и отдельно подсказки о входе.
 
 import Phaser from 'phaser';
-import { BUILDINGS, COLORS } from '../balance';
+import { BUILDINGS, COLORS, ITEMS } from '../balance';
 import { findJam } from '../sim/Jams';
-import type { Jam } from '../sim/Jams';
+import type { Jam, JamReason } from '../sim/Jams';
 import type { World } from '../sim/World';
 import { makeButton, makePanel, textStyle } from './widgets';
 
-const HIDDEN_KEY = 'factory-jam-warning-hidden';
+/** Ключи «больше не показывать»: заторы и подсказки о входе здания скрываются по отдельности. */
+const HIDDEN_KEYS = { jam: 'factory-jam-warning-hidden', input: 'factory-input-hint-hidden' } as const;
+type WarningGroup = keyof typeof HIDDEN_KEYS;
+
+function groupOf(reason: JamReason): WarningGroup {
+  return reason === 'slow' || reason === 'wrongInput' ? 'jam' : 'input';
+}
 const PANEL_W = 330;
 const PAD = 12;
 const CLOSE_SIZE = 26;
@@ -35,7 +43,8 @@ export class JamWarning {
   /** Лента, о которой сейчас предупреждаем (null — окна нет). */
   private shownId: number | null = null;
   private textKey = '';
-  private dismissed = readDismissed();
+  private shownGroup: WarningGroup = 'jam';
+  private dismissed = new Set<WarningGroup>((Object.keys(HIDDEN_KEYS) as WarningGroup[]).filter(readDismissed));
 
   constructor(private scene: Phaser.Scene) {
     this.marker = scene.add.rectangle(0, 0, 10, 10).setOrigin(0, 0).setStrokeStyle(3, COLORS.bad).setDepth(DEPTH);
@@ -53,16 +62,17 @@ export class JamWarning {
 
   /** Каждый кадр: найти затор и поставить плашку над ним. toScreen переводит клетку карты в экран. */
   update(world: World, toScreen: (x: number, y: number) => ScreenCell): void {
-    const jam = this.dismissed ? null : findJam(world, this.shownId);
+    const jam = findJam(world, this.shownId, (reason) => !this.dismissed.has(groupOf(reason)));
     this.shownId = jam?.beltId ?? null;
     this.setVisible(jam !== null);
     if (!jam) return;
+    this.shownGroup = groupOf(jam.reason);
     this.setText(jam);
     this.place(toScreen(jam.x, jam.y));
   }
 
   private setText(jam: Jam): void {
-    const key = `${jam.reason}|${jam.machine}`;
+    const key = `${jam.reason}|${jam.machine}|${jam.item}|${jam.expects.join(',')}`;
     if (key === this.textKey) return;
     this.textKey = key;
     const name = BUILDINGS[jam.machine].name;
@@ -70,10 +80,19 @@ export class JamWarning {
       this.title.setText('Затор: здание не успевает');
       this.body.setText(`«${name}» работает медленнее, чем лента подвозит ресурсы. `
         + 'Поставь ещё одно такое же здание и раздели поток.');
-    } else {
+    } else if (jam.reason === 'wrongInput') {
       this.title.setText('Затор: неправильный вход');
       this.body.setText(`Лента подведена к выходу здания «${name}» (оранжевая стрелка), а не ко входу. `
         + 'Подведи её к зелёной стрелке.');
+    } else if (jam.reason === 'noRecipe') {
+      this.title.setText('Рецепт не выбран');
+      this.body.setText(`В «${name}» поступает «${ITEMS[jam.item].name}», но рецепт не выбран. `
+        + 'Кликни по зданию и выбери, что оно делает.');
+    } else {
+      const expects = jam.expects.map((i) => ITEMS[i].name).join(', ');
+      this.title.setText('Не тот ресурс');
+      this.body.setText(`В «${name}» поступает «${ITEMS[jam.item].name}», а здание его не обрабатывает. `
+        + `Оно ждёт: ${expects || 'ничего'}.`);
     }
     this.body.setY(this.title.y + this.title.height + 6);
     this.bg.setSize(PANEL_W, this.body.y + this.body.height + PAD);
@@ -103,21 +122,21 @@ export class JamWarning {
     this.panel.setVisible(visible);
   }
 
-  /** Крестик: больше не показывать никогда. */
+  /** Крестик: больше не показывать такие окна никогда (заторы или подсказки о входе). */
   private dismiss(): void {
-    this.dismissed = true;
+    this.dismissed.add(this.shownGroup);
     this.setVisible(false);
     try {
-      localStorage.setItem(HIDDEN_KEY, '1');
+      localStorage.setItem(HIDDEN_KEYS[this.shownGroup], '1');
     } catch {
       // нет доступа к хранилищу — скрываем только до перезагрузки
     }
   }
 }
 
-function readDismissed(): boolean {
+function readDismissed(group: WarningGroup): boolean {
   try {
-    return localStorage.getItem(HIDDEN_KEY) === '1';
+    return localStorage.getItem(HIDDEN_KEYS[group]) === '1';
   } catch {
     return false;
   }
