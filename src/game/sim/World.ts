@@ -265,7 +265,7 @@ export class World {
       };
       if (type === 'drill' && e.ore === 'iron_ore' && this.tutorial === TUTORIAL.drill) this.setTutorial(TUTORIAL.belt);
     } else if (type === 'merger') {
-      e = { kind: 'merger', id, x, y, dir, slots: [null, null, null, null], items: [], next: 0 };
+      e = { kind: 'merger', id, x, y, dir, slots: [[], [], [], []], items: [], next: 0 };
     } else if (type === 'splitter') {
       e = { kind: 'splitter', id, x, y, dir, items: [], next: 0 };
     } else {

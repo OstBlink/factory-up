@@ -6,7 +6,7 @@ import { learnGoalItem } from './Goals';
 import { clampUpgrades, skillPointsNeeded } from './Progression';
 import { TUTORIAL } from './Tutorial';
 import { World } from './World';
-import type { Entity, Goal, ItemId } from './types';
+import type { Entity, Goal, ItemId, MovingItem } from './types';
 
 export interface CameraState {
   x: number;
@@ -118,6 +118,11 @@ export function loadGame(): { world: World; camera: CameraState | null } | null 
 function upgradeEntity(e: Entity): Entity {
   if (e.kind === 'machine') e.nextOut ??= 0;
   if (e.kind === 'belt') e.color ??= 0;
+  // Раньше у входа объединителя был один слот (предмет или null), теперь — очередь.
+  if (e.kind === 'merger') {
+    const old = e.slots as unknown as (MovingItem | MovingItem[] | null)[];
+    e.slots = old.map((s) => (Array.isArray(s) ? s : s ? [s] : []));
+  }
   return e;
 }
 

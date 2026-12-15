@@ -93,7 +93,7 @@ export function insertItem(world: World, x: number, y: number, side: Dir, mi: Mo
       break;
     case 'merger':
       mi.pos = 0;
-      cell.slots[side] = mi;
+      cell.slots[side].push(mi);
       break;
     case 'machine':
       addToInput(cell, mi.item);
@@ -210,8 +210,7 @@ export function placeItems(t: Transport): void {
       break;
     case 'merger':
       for (let side = 0; side < 4; side++) {
-        const mi = t.slots[side];
-        if (mi) placeBetween(mi, t.x, t.y, side as Dir, null, 0.45);
+        for (const mi of t.slots[side]) placeBetween(mi, t.x, t.y, side as Dir, null, 0.45);
       }
       for (const mi of t.items) {
         const cx = t.x + 0.5;
@@ -283,7 +282,7 @@ export function forEachItemIn(t: Transport, fn: (mi: MovingItem) => void): void 
       t.v.forEach(fn);
       break;
     case 'merger':
-      for (const mi of t.slots) if (mi) fn(mi);
+      for (const queue of t.slots) queue.forEach(fn);
       t.items.forEach(fn);
       break;
   }
