@@ -4,7 +4,7 @@
 import Phaser from 'phaser';
 import { BASE_Y, BELT_COLORS, BUILDINGS, COLORS, DEPOSITS, DEPOSIT_SIZE, ITEMS, OBSTACLES, PHASE2_LEVEL, PHASE2_SPEED_MULT, TUTORIAL_DEPOSIT } from './balance';
 import type { GameScene, Mode } from './GameScene';
-import { xpToNext } from './sim/Progression';
+import { skillPointsNeeded, xpToNext } from './sim/Progression';
 import { TUTORIAL, cheapestObstacle, tutorialWaiting } from './sim/Tutorial';
 import type { BuildingType, Dir, GameEvent, Machine } from './sim/types';
 import type { World } from './sim/World';
@@ -34,6 +34,8 @@ const BTN_GAP = 10;
 /** Кнопки, всплывающие над нижней панелью (поворот, цвет, быстрое удаление). */
 const POP_H = 38;
 const POP_GAP = 8;
+/** После этого уровня уведомление «Уровень N!» больше не показывается: уровни идут часто и только мешают. */
+const LEVEL_NOTICE_LAST_LEVEL = 19;
 
 /** Тексты обучения по шагам (номер шага — TUTORIAL в sim/Tutorial.ts). */
 const TUTORIAL_TEXT: Record<number, string> = {
@@ -254,6 +256,7 @@ export class UIScene extends Phaser.Scene {
 
   /** Число в «шарике»: шарик растягивается, если число в него не помещается, и сжимается обратно. */
   private updateBadge(points: number): void {
+    this.badge.setVisible(points > 0 || skillPointsNeeded(this.world) > 0);
     if (points === this.pointsShown) return;
     if (points > this.pointsShown && this.pointsShown >= 0) {
       this.tweens.add({ targets: this.upgradeButton.container, scale: 1.08, duration: 200, yoyo: true, repeat: 2 });
@@ -537,8 +540,10 @@ export class UIScene extends Phaser.Scene {
     }
     if (ev.type === 'levelUp') {
       this.tweens.add({ targets: this.levelPanel, scale: 1.08, duration: 160, yoyo: true, ease: 'Quad.easeOut' });
-      const points = ev.points === 1 ? '1 очко навыков' : `${ev.points} очка навыков`;
-      this.addNotice(`Уровень ${ev.level}! +${points} — кнопка «Улучшения» (U)`);
+      if (ev.level <= LEVEL_NOTICE_LAST_LEVEL) {
+        const points = ev.points > 0 ? ` +${ev.points} ${pointsWord(ev.points)} навыков — кнопка «Улучшения» (U)` : '';
+        this.addNotice(`Уровень ${ev.level}!${points}`);
+      }
       // Игра под деревом навыков идёт дальше: новые очки сразу видны в окне.
       if (this.skillTree.visible) this.skillTree.rebuild();
     }
@@ -741,6 +746,15 @@ export class UIScene extends Phaser.Scene {
   isPointerOverUI(pointer: Phaser.Input.Pointer): boolean {
     return this.input.hitTestPointer(pointer).length > 0;
   }
+}
+
+/** «очко», «очка» или «очков» — по числу. */
+function pointsWord(n: number): string {
+  const d = n % 10;
+  const dd = n % 100;
+  if (d === 1 && dd !== 11) return 'очко';
+  if (d >= 2 && d <= 4 && (dd < 12 || dd > 14)) return 'очка';
+  return 'очков';
 }
 
 /** Время в виде мм:сс (или ч:мм:сс после часа игры). */

@@ -6,8 +6,9 @@ import {
   DEMOLISH_COST_MIN, DEMOLISH_UPGRADE_STEP, EXPERIENCED_BUILDER_MULT, ITEMS, PHASE2_LEVEL, PHASE2_SPEED_MULT,
   PHASE2_XP_COST_MULT, SKILL_POINTS_LEVEL_10, SKILL_POINTS_LEVEL_5, SKILL_POINTS_PER_LEVEL, TIER_XP,
   UPGRADE_BELT_CAPACITY_STEP, UPGRADE_BELT_SPEED_STEP, UPGRADE_COST, UPGRADE_MAX, UPGRADE_OUTPUT_STEP,
-  UPGRADE_SPEED_STEP, UPGRADE_XP_STEP, XP_BASE, XP_GROWTH, XP_LEVEL_CAP,
+  UPGRADE_SPEED_STEP, UPGRADE_XP_STEP, XP_BASE, XP_GROWTH, XP_GROWTH_KNEE, XP_GROWTH_LATE, XP_LEVEL_CAP,
 } from '../balance';
+import { MACHINE_TYPES } from './types';
 import type { BuildingType, ItemId, MachineType } from './types';
 import type { World } from './World';
 
@@ -16,14 +17,16 @@ import type { World } from './World';
 // ---------------------------------------------------------------------------
 
 /**
- * Опыт, нужный для перехода с уровня level на следующий. Начиная с уровня фазы 2 уровни дороже
- * в PHASE2_XP_COST_MULT раз: фаза 2 начинается ровно на PHASE2_LEVEL (см. addXp).
- * После XP_LEVEL_CAP цена больше не растёт.
+ * Опыт, нужный для перехода с уровня level на следующий: рост ×XP_GROWTH до XP_GROWTH_KNEE,
+ * дальше ×XP_GROWTH_LATE. Начиная с уровня фазы 2 уровни дороже в PHASE2_XP_COST_MULT раз:
+ * фаза 2 начинается ровно на PHASE2_LEVEL (см. addXp). После XP_LEVEL_CAP цена больше не растёт.
  */
 export function xpToNext(level: number): number {
   const capped = Math.min(level, XP_LEVEL_CAP);
+  const early = Math.min(capped, XP_GROWTH_KNEE) - 1;
+  const late = Math.max(0, capped - XP_GROWTH_KNEE);
   const phaseMult = capped >= PHASE2_LEVEL ? PHASE2_XP_COST_MULT : 1;
-  return Math.round(XP_BASE * Math.pow(XP_GROWTH, capped - 1) * phaseMult);
+  return Math.round(XP_BASE * Math.pow(XP_GROWTH, early) * Math.pow(XP_GROWTH_LATE, late) * phaseMult);
 }
 
 /** Очки навыков за получение уровня: кратный 10 — больше всего, оканчивающийся на 5 — больше обычного. */
@@ -52,7 +55,8 @@ export function addXp(world: World, baseAmount: number, multiply = true): void {
   while (world.xp >= xpToNext(world.level)) {
     world.xp -= xpToNext(world.level);
     world.level += 1;
-    const points = skillPointsForLevel(world, world.level);
+    // Очки сверх того, что ещё можно потратить, не нужны: когда хватает на всю прокачку, они больше не даются.
+    const points = Math.min(skillPointsForLevel(world, world.level), Math.max(0, skillPointsNeeded(world) - world.skillPoints));
     world.skillPoints += points;
     world.events.push({ type: 'levelUp', level: world.level, points });
     const opened = unlockedAtLevel(world.level);
@@ -197,6 +201,23 @@ export function buyUpgrade(world: World, id: string): boolean {
   world.skillPoints -= upgradeCost(id);
   world.upgrades[id] = stacks(world, id) + 1;
   return true;
+}
+
+/**
+ * Все улучшения дерева навыков. Список собирается из типов зданий и легендарных навыков,
+ * поэтому новое здание или навык попадёт в подсчёт очков сам.
+ */
+export function allUpgradeIds(): string[] {
+  return [
+    ...MACHINE_TYPES.flatMap((t) => [`speed:${t}`, `output:${t}`]),
+    'beltSpeed', 'beltCapacity', 'xp', 'demolish',
+    ...LEGENDARY.map((l) => `legend:${l.id}`),
+  ];
+}
+
+/** Сколько очков навыков нужно, чтобы докупить всё, что ещё не куплено. 0 — прокачано всё. */
+export function skillPointsNeeded(world: World): number {
+  return allUpgradeIds().reduce((sum, id) => sum + (upgradeMax(id) - stacks(world, id)) * upgradeCost(id), 0);
 }
 
 /** Старые сохранения: улучшения сверх нового потолка срезаются до потолка. */

@@ -3,7 +3,7 @@
 
 import { SAVE_KEY, SAVE_VERSION } from '../balance';
 import { learnGoalItem } from './Goals';
-import { clampUpgrades } from './Progression';
+import { clampUpgrades, skillPointsNeeded } from './Progression';
 import { TUTORIAL } from './Tutorial';
 import { World } from './World';
 import type { Entity, Goal, ItemId } from './types';
@@ -86,6 +86,8 @@ export function loadGame(): { world: World; camera: CameraState | null } | null 
     clampUpgrades(world);
     // До дерева навыков за уровень давался один выбор — несделанные выборы становятся очками.
     world.skillPoints = data.skillPoints ?? data.pendingLevelUps ?? 0;
+    // Лишние очки (больше, чем стоит вся оставшаяся прокачка) не нужны — например, после ребаланса цен.
+    world.skillPoints = Math.min(world.skillPoints, skillPointsNeeded(world));
     // В старых сохранениях нет startedAt: отсчёт времени на задание начинаем с момента загрузки.
     world.goal = { ...data.goal, startedAt: data.goal.startedAt ?? data.playTime ?? 0 };
     world.tutorial = data.tutorial ?? 0;

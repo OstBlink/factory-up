@@ -316,11 +316,18 @@ export const OBSTACLES: { type: 'water' | 'rock'; x: number; y: number; w: numbe
 // Опыт и уровни
 // ---------------------------------------------------------------------------
 
-/** Опыт до следующего уровня: round(XP_BASE × XP_GROWTH^(L−1)). */
+/**
+ * Опыт до следующего уровня: XP_BASE × XP_GROWTH^(L−1) до уровня XP_GROWTH_KNEE,
+ * дальше каждый уровень дороже предыдущего в XP_GROWTH_LATE раз.
+ * Начало игры (фаза 2 на 6-м, открытие зданий до 12-го) идёт по мягкой кривой, а поздние уровни
+ * дорожают быстрее: поздние задания и полная прокачка дают очень много опыта.
+ */
 export const XP_BASE = 50;
 export const XP_GROWTH = 1.25;
+export const XP_GROWTH_KNEE = 12;
+export const XP_GROWTH_LATE = 1.5;
 /** После этого уровня цена уровня больше не растёт: все следующие стоят столько же, сколько этот. */
-export const XP_LEVEL_CAP = 30;
+export const XP_LEVEL_CAP = 50;
 
 /** Бонус за выполненное задание = GOAL_BONUS_MULT × количество × опыт предмета. */
 export const GOAL_BONUS_MULT = 2;
@@ -390,10 +397,10 @@ export const UPGRADE_MAX = {
 /** Цена одной секции в очках навыков. */
 export const UPGRADE_COST = {
   speed: 1,
-  output: 3,
+  output: 5,
   xp: 2,
   demolish: 3,
-  legendary: 10,
+  legendary: 15,
 };
 
 /** Легендарный навык «Археолог»: шанс найти артефакт с каждой добытой руды и его награда (доля цены уровня). */
