@@ -8,7 +8,7 @@ import { skillPointsNeeded, xpToNext } from './sim/Progression';
 import { TUTORIAL, cheapestObstacle, tutorialWaiting } from './sim/Tutorial';
 import type { BuildingType, Dir, GameEvent, Machine } from './sim/types';
 import type { World } from './sim/World';
-import { QUICK_DELETE_HINT, isQuickDeleteOn, setQuickDeleteOn } from './Settings';
+import { QUICK_DELETE_HINT, QUICK_PAINT_HINT, isQuickDeleteOn, isQuickPaintOn, setQuickDeleteOn, setQuickPaintOn } from './Settings';
 import { Sound } from './Sound';
 import { track } from './Telemetry';
 import { BuildMenu } from './ui/BuildMenu';
@@ -80,6 +80,7 @@ export class UIScene extends Phaser.Scene {
   private colorButton!: Button;
   /** Переключатель быстрого удаления — над «Удаление» в режиме удаления. */
   private quickDeleteButton!: Button;
+  private quickPaintButton!: Button;
   // Слева под уровнем — дерево навыков; число очков в «шарике» в правом верхнем углу кнопки.
   private upgradeButton!: Button;
   private badge!: Phaser.GameObjects.Container;
@@ -230,11 +231,13 @@ export class UIScene extends Phaser.Scene {
     this.rotateButton = makeButton(this, 'Поворот (R)', BTN_W, POP_H, () => gs.rotate(), 15, 'icon_rotate');
     this.colorButton = makeButton(this, '', BTN_W, POP_H, () => this.toggleColorPicker(), 14);
     this.quickDeleteButton = makeButton(this, '', BTN_W + 40, POP_H, () => this.toggleQuickDelete(), 14);
+    this.quickPaintButton = makeButton(this, '', BTN_W + 40, POP_H, () => this.toggleQuickPaint(), 14);
     this.pauseButton = makeButton(this, 'Пауза (P)', 130, 36, () => gs.openPause(), 14, 'icon_pause');
     this.upgradeButton = makeButton(this, 'Улучшения (U)', 180, 40, () => this.openUpgrades(), 15, 'icon_upgrade');
     this.createBadge();
     this.updateColorButton();
     this.updateQuickDeleteButton();
+    this.updateQuickPaintButton();
 
     addTooltip(this, this.buildButton, 'Меню построек: здания и логистика по категориям (B или Tab)');
     addTooltip(this, this.beltButton, 'Режим конвейера: зажми ЛКМ и тяни ленту от выхода здания к входу');
@@ -243,6 +246,7 @@ export class UIScene extends Phaser.Scene {
     addTooltip(this, this.rotateButton, 'Повернуть выход следующей постройки по часовой стрелке');
     addTooltip(this, this.colorButton, 'Цвет новых лент. Клик по ленте другого цвета перекрашивает её');
     addTooltip(this, this.quickDeleteButton, QUICK_DELETE_HINT);
+    addTooltip(this, this.quickPaintButton, QUICK_PAINT_HINT);
     addTooltip(this, this.pauseButton, 'Пауза: звук, управление, рестарт и выход в меню');
     addTooltip(this, this.upgradeButton, 'Дерево навыков: очки за уровни тратятся на улучшения (U)');
   }
@@ -328,7 +332,7 @@ export class UIScene extends Phaser.Scene {
     this.buildMenu.layout(bx + BTN_W / 2, by);
     this.layoutPopups();
 
-    this.toast.setPosition(w / 2, by - 2 * (POP_H + POP_GAP) - 30);
+    this.toast.setPosition(w / 2, by - 3 * (POP_H + POP_GAP) - 30);
     this.notice.setPosition(w / 2, Math.round(h * 0.3));
     this.layoutTutorial();
     this.recipePicker.layout(w, h);
@@ -349,7 +353,8 @@ export class UIScene extends Phaser.Scene {
       this.placePopup(b.container, visible, anchor.container.x + (BTN_W - b.bg.width) / 2, by - level * (POP_H + POP_GAP));
     };
     place(this.colorButton, mode === 'belt', this.beltButton, 1);
-    place(this.rotateButton, mode === 'build' || mode === 'belt', mode === 'belt' ? this.beltButton : this.buildButton, mode === 'belt' ? 2 : 1);
+    place(this.quickPaintButton, mode === 'belt', this.beltButton, 2);
+    place(this.rotateButton, mode === 'build' || mode === 'belt', mode === 'belt' ? this.beltButton : this.buildButton, mode === 'belt' ? 3 : 1);
     place(this.quickDeleteButton, mode === 'delete', this.deleteButton, 1);
     if (mode !== 'belt') this.colorPicker.hide();
   }
@@ -624,6 +629,18 @@ export class UIScene extends Phaser.Scene {
     setQuickDeleteOn(!isQuickDeleteOn());
     this.updateQuickDeleteButton();
     Sound.click();
+  }
+
+  private toggleQuickPaint(): void {
+    setQuickPaintOn(!isQuickPaintOn());
+    this.updateQuickPaintButton();
+    Sound.click();
+  }
+
+  private updateQuickPaintButton(): void {
+    const on = isQuickPaintOn();
+    this.quickPaintButton.setLabel(`Быстрый покрас: ${on ? 'вкл' : 'выкл'}`, on ? 'icon_check_on' : 'icon_check_off');
+    this.quickPaintButton.setActive(on);
   }
 
   private updateQuickDeleteButton(): void {

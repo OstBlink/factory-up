@@ -20,7 +20,7 @@ import { checkPlaceOverBelts, overBeltPlacement } from './sim/OverBelts';
 import { isMachineType, opposite, turnRight } from './sim/types';
 import type { Belt, BuildingType, Dir, GameEvent, Machine, PlaceCheck } from './sim/types';
 import { World } from './sim/World';
-import { isQuickDeleteOn } from './Settings';
+import { isQuickDeleteOn, isQuickPaintOn } from './Settings';
 import { Sound } from './Sound';
 import { setGameContext, track } from './Telemetry';
 import type { TelemetryParams } from './Telemetry';
@@ -649,9 +649,14 @@ export class GameScene extends Phaser.Scene {
    * пересекаются мостом (если мосты открыты). Клик по ленте другого цвета только перекрашивает её.
    */
   private placeBeltPath(path: PathCell[]): void {
-    if (path.length === 1 && this.world.recolorBelt(path[0].x, path[0].y, this.beltColor)) {
-      Sound.click();
-      return;
+    // Клик по ленте другого цвета перекрашивает её, а с быстрым покрасом — всю её цепочку.
+    if (path.length === 1) {
+      const { x, y } = path[0];
+      const painted = isQuickPaintOn() ? this.world.recolorBeltChain(x, y, this.beltColor) > 0 : this.world.recolorBelt(x, y, this.beltColor);
+      if (painted) {
+        Sound.click();
+        return;
+      }
     }
     let placed = 0;
     let firstError = '';
@@ -683,8 +688,8 @@ export class GameScene extends Phaser.Scene {
       else if (explain && this.world.depositAt(x, y) >= 0) this.hint('Месторождение удалить нельзя');
       return;
     }
-    // Быстрое удаление: клик по ленте убирает всю её цепочку (протяжка по-прежнему удаляет по клетке).
-    if (explain && cell.kind === 'belt' && isQuickDeleteOn()) {
+    // Быстрое удаление: клик или протяжка по ленте убирает всю её цепочку.
+    if (cell.kind === 'belt' && isQuickDeleteOn()) {
       if (this.world.removeBeltChain(x, y) > 0) Sound.remove();
       return;
     }

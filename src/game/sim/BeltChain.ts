@@ -1,4 +1,4 @@
-// Быстрое удаление: цепочка лент от начала до конца.
+// Быстрое удаление и быстрый покрас: цепочка лент от начала до конца.
 // Начало — первая лента после здания (или лента, в которую ничего не входит), конец — лента перед первым
 // зданием или логистическим блоком (сплиттер, объединитель), база или обрыв. Сами здания и блоки остаются.
 // Мосты цепочку не обрывают: она идёт сквозь мост, а мост превращается в обычную ленту пересекающей линии.
@@ -80,6 +80,15 @@ export function removeChain(world: World, x: number, y: number): number {
     else world.remove(c.x, c.y);
   }
   return cells.length;
+}
+
+/** Перекрашивает все ленты цепочки (мосты без цвета пропускаются). Возвращает, сколько лент перекрашено. */
+export function recolorChain(world: World, x: number, y: number, color: number): number {
+  let changed = 0;
+  for (const c of beltChain(world, x, y)) {
+    if (world.recolorBelt(c.x, c.y, color)) changed++;
+  }
+  return changed;
 }
 
 function replaceBridge(world: World, c: ChainCell): void {

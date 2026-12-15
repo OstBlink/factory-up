@@ -5,7 +5,7 @@ import {
   BASE_SIZE, BASE_X, BASE_Y, BUILDINGS, DEPOSITS, DEPOSIT_SIZE, MAP_H, MAP_W, OBSTACLES, TICKS_PER_SECOND,
 } from '../balance';
 import { advanceLane, forEachItemIn, placeItems } from './Belts';
-import { removeChain } from './BeltChain';
+import { recolorChain, removeChain } from './BeltChain';
 import { getRecipe, outputPorts, outsidePort, updateMachine } from './Buildings';
 import { countDelivery, firstGoal, learnGoalItem } from './Goals';
 import { updateJams } from './Jams';
@@ -324,6 +324,11 @@ export class World {
   /** Быстрое удаление: вся цепочка лент от начала до конца (см. BeltChain.ts). Возвращает, сколько клеток убрано. */
   removeBeltChain(x: number, y: number): number {
     return removeChain(this, x, y);
+  }
+
+  /** Быстрый покрас: вся цепочка лент, в которую входит (x, y), становится цвета color. */
+  recolorBeltChain(x: number, y: number, color: number): number {
+    return recolorChain(this, x, y, color);
   }
 
   /**
