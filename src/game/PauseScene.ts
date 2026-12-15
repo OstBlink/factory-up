@@ -1,26 +1,29 @@
 // Пауза: игра и HUD приостановлены (не обновляются, но видны), фон размыт, поверх — окно
-// с кнопками «Продолжить», «Звук», «Управление» (список всех клавиш), «Рестарт» (с подтверждением) и «Выйти в меню».
+// с кнопками «Продолжить», «Настройки» (звук, громкость, управление — те же, что в главном меню),
+// «Рестарт» (с подтверждением) и «Выйти в меню».
 
 import Phaser from 'phaser';
 import { COLORS, PAUSE_BLUR_STRENGTH } from './balance';
 import type { GameScene } from './GameScene';
 import { TUTORIAL } from './sim/Tutorial';
-import { isSoundOn, Sound, toggleSound } from './Sound';
-import { CONTROLS, CONTROLS_ROW_H, addControlsList } from './ui/ControlsList';
+import { Sound } from './Sound';
+import { addControlsWindow, addSettingsWindow } from './ui/SettingsWindow';
 import { TutorialPointer } from './ui/TutorialPointer';
 import { addTooltip, makeButton, makePanel, textStyle } from './ui/widgets';
+import type { Button } from './ui/widgets';
 
 const WIDTH = 300;
 const BUTTON_H = 42;
-const CONTROLS_W = 560;
+
+type PauseView = 'main' | 'confirm' | 'settings' | 'controls';
 
 export class PauseScene extends Phaser.Scene {
   /** Фильтры размытия на камерах игры и HUD — снимаем их при выходе из паузы. */
   private blurs: { camera: Phaser.Cameras.Scene2D.Camera; blur: Phaser.Filters.Blur }[] = [];
   private objects: Phaser.GameObjects.GameObject[] = [];
-  /** Какое окно показано: основное, вопрос «Вы уверены?» или список управления. */
-  private view: 'main' | 'confirm' | 'controls' = 'main';
-  /** Указатель обучения на кнопку «Управление» (шаг обучения «управление»). */
+  /** Какое окно показано: основное, вопрос «Вы уверены?», настройки или список управления. */
+  private view: PauseView = 'main';
+  /** Указатель обучения: «Настройки», затем «Управление» (шаг обучения «управление»). */
   private pointer!: TutorialPointer;
 
   constructor() {
@@ -39,8 +42,10 @@ export class PauseScene extends Phaser.Scene {
 
     const kb = this.input.keyboard;
     kb?.on('keydown-P', () => this.resumeGame());
+    // Esc — на шаг назад: управление → настройки → пауза → игра.
     kb?.on('keydown-ESC', () => {
-      if (this.view !== 'main') this.showView('main');
+      if (this.view === 'controls') this.showView('settings');
+      else if (this.view !== 'main') this.showView('main');
       else this.resumeGame();
     });
 
@@ -78,16 +83,22 @@ export class PauseScene extends Phaser.Scene {
     this.objects.push(this.add.rectangle(0, 0, w, h, 0x05070a, 0.45).setOrigin(0, 0).setInteractive());
     this.pointer.point(null);
     if (this.view === 'confirm') this.buildConfirm(w, h);
-    else if (this.view === 'controls') this.buildControls(w, h);
+    else if (this.view === 'settings') this.buildSettings(w, h);
+    else if (this.view === 'controls') this.objects.push(...addControlsWindow(this, w, h, () => this.showView('settings')));
     else this.buildMain(w, h);
+  }
+
+  /** Шаг обучения «управление»: стрелка справа от кнопки, которую нужно нажать. */
+  private pointTutorial(b: Button): void {
+    if (this.gameScene.world.tutorial !== TUTORIAL.controls) return;
+    this.pointer.point({ x: b.container.x + b.bg.width + 4, y: b.container.y + b.bg.height / 2, dir: 3 });
   }
 
   private buildMain(w: number, h: number): void {
     // [надпись, действие, подсказка при наведении]
     const buttons: [string, () => void, string?][] = [
       ['Продолжить (Esc)', () => this.resumeGame()],
-      [soundLabel(), () => this.toggleSoundButton()],
-      ['Управление', () => this.showView('controls'), 'Все клавиши и действия мыши'],
+      ['Настройки', () => this.showView('settings'), 'Звук, громкость и управление'],
       ['Рестарт', () => this.showView('confirm')],
       ['Выйти в меню', () => this.gameScene.exitToMenu()],
     ];
@@ -105,10 +116,7 @@ export class PauseScene extends Phaser.Scene {
       b.container.setPosition(x + 20, y + 76 + i * (BUTTON_H + 10));
       if (i === 0) b.setActive(true);
       this.objects.push(b.container);
-      // Обучение: стрелка справа показывает на «Управление».
-      if (label === 'Управление' && this.gameScene.world.tutorial === TUTORIAL.controls) {
-        this.pointer.point({ x: b.container.x + b.bg.width + 4, y: b.container.y + BUTTON_H / 2, dir: 3 });
-      }
+      if (label === 'Настройки') this.pointTutorial(b);
     });
   }
 
@@ -126,36 +134,26 @@ export class PauseScene extends Phaser.Scene {
     this.objects.push(panel, text, yes.container, no.container);
   }
 
-  /** Список управления: клавиша слева, действие справа. */
-  private buildControls(w: number, h: number): void {
-    const panelH = 76 + CONTROLS.length * CONTROLS_ROW_H + BUTTON_H + 30;
-    const x = Math.round(w / 2 - CONTROLS_W / 2);
-    const y = Math.round(h / 2 - panelH / 2);
-    const panel = makePanel(this, CONTROLS_W, panelH, 0.97).setPosition(x, y).setStrokeStyle(2, COLORS.accent);
-    const title = this.add.text(w / 2, y + 36, 'Управление', textStyle(26, COLORS.accentText, true)).setOrigin(0.5);
-    this.objects.push(panel, title);
-    this.objects.push(...addControlsList(this, x + 24, y + 70, CONTROLS_W - 44));
-    const back = makeButton(this, 'Назад (Esc)', 160, BUTTON_H, () => this.showView('main'), 15);
-    back.container.setPosition(Math.round(w / 2 - 80), y + panelH - BUTTON_H - 16);
-    this.objects.push(back.container);
+  private buildSettings(w: number, h: number): void {
+    const settings = addSettingsWindow(this, w, h, {
+      onControls: () => this.showView('controls'),
+      onClose: () => this.showView('main'),
+      refresh: () => this.build(),
+    });
+    this.objects.push(...settings.objects);
+    this.pointTutorial(settings.controlsButton);
   }
 
   update(time: number): void {
     this.pointer.update(time);
   }
 
-  private showView(view: 'main' | 'confirm' | 'controls'): void {
+  private showView(view: PauseView): void {
     this.view = view;
     Sound.click();
-    // Обучение: игрок нашёл управление в меню паузы.
+    // Обучение: игрок нашёл управление в настройках.
     const world = this.gameScene.world;
     if (view === 'controls' && world.tutorial === TUTORIAL.controls) world.setTutorial(TUTORIAL.demolish);
-    this.build();
-  }
-
-  private toggleSoundButton(): void {
-    toggleSound();
-    Sound.click();
     this.build();
   }
 
@@ -166,8 +164,4 @@ export class PauseScene extends Phaser.Scene {
     this.scene.resume('UIScene');
     this.scene.stop();
   }
-}
-
-function soundLabel(): string {
-  return isSoundOn() ? 'Звук: вкл' : 'Звук: выкл';
 }

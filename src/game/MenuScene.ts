@@ -7,10 +7,10 @@ import { CELL, COLORS, ITEMS } from './balance';
 import { beltTexture } from './BootScene';
 import { clearSave, hasSave } from './sim/Save';
 import type { Dir, ItemId } from './sim/types';
-import { getVolume, isSoundOn, setVolume, Sound, toggleSound } from './Sound';
+import { Sound } from './Sound';
 import { startSession } from './Telemetry';
-import { CONTROLS, CONTROLS_ROW_H, addControlsList } from './ui/ControlsList';
-import { makeButton, makePanel, makeSlider, textStyle } from './ui/widgets';
+import { addControlsWindow, addSettingsWindow } from './ui/SettingsWindow';
+import { makeButton, makePanel, textStyle } from './ui/widgets';
 
 export const GAME_TITLE = 'Factory UP!';
 
@@ -37,11 +37,6 @@ const BG_BELT_ALPHA = 0.5;
 const BG_ITEM_ALPHA = 0.8;
 /** Сколько секунд «прокрутить» фон при построении, чтобы предметы сразу были по всему экрану. */
 const BG_WARMUP_SEC = 40;
-
-// --- Настройки ---------------------------------------------------------------
-const SETTINGS_W = 360;
-const CONTROLS_W = 560;
-const BUTTON_H = 42;
 
 /** Устройство только с сенсорным экраном (нет мыши или тачпада). */
 function isTouchOnly(): boolean {
@@ -317,53 +312,16 @@ export class MenuScene extends Phaser.Scene {
     const h = this.scale.height;
     // Затемнение ловит клики, чтобы под окном ничего не нажималось.
     this.modal.push(this.add.rectangle(0, 0, w, h, 0x05070a, 0.75).setOrigin(0, 0).setInteractive().setDepth(10));
-    if (view === 'settings') this.buildSettings(w, h);
-    else this.buildControls(w, h);
+    if (view === 'settings') {
+      this.modal.push(...addSettingsWindow(this, w, h, {
+        onControls: () => this.showModal('controls'),
+        onClose: () => this.showModal(null),
+        refresh: () => this.showModal('settings'),
+      }).objects);
+    } else {
+      this.modal.push(...addControlsWindow(this, w, h, () => this.showModal('settings')));
+    }
     for (const o of this.modal) (o as unknown as Phaser.GameObjects.Components.Depth).setDepth(10);
-  }
-
-  private buildSettings(w: number, h: number): void {
-    const panelH = 300;
-    const x = Math.round(w / 2 - SETTINGS_W / 2);
-    const y = Math.round(h / 2 - panelH / 2);
-    const bw = SETTINGS_W - 40;
-    const panel = makePanel(this, SETTINGS_W, panelH, 0.98).setPosition(x, y).setStrokeStyle(2, COLORS.accent);
-    const title = this.add.text(w / 2, y + 34, 'Настройки', textStyle(26, COLORS.accentText, true)).setOrigin(0.5);
-
-    const sound = makeButton(this, isSoundOn() ? 'Звук: вкл' : 'Звук: выкл', bw, BUTTON_H, () => {
-      toggleSound();
-      this.showModal('settings');
-    }, 16);
-    sound.container.setPosition(x + 20, y + 66);
-    sound.setActive(isSoundOn());
-
-    const volumeLabel = this.add.text(x + 20, y + 124, 'Громкость звуков', textStyle(15, COLORS.text, true));
-    const percent = (v: number) => `${Math.round(v * 100)}%`;
-    const volumeValue = this.add.text(x + SETTINGS_W - 20, y + 124, percent(getVolume()), textStyle(15, COLORS.accentText, true)).setOrigin(1, 0);
-    const slider = makeSlider(this, bw - 20, getVolume(), (v) => {
-      setVolume(v);
-      volumeValue.setText(percent(v));
-    }, () => Sound.click()); // после отпускания — пробный звук на новой громкости
-    slider.setPosition(x + 30, y + 162);
-    if (!isSoundOn()) for (const o of [volumeLabel, volumeValue, slider]) o.setAlpha(0.45);
-
-    const controls = makeButton(this, 'Управление', bw, BUTTON_H, () => this.showModal('controls'), 16);
-    controls.container.setPosition(x + 20, y + 190);
-    const close = makeButton(this, 'Закрыть (Esc)', bw, BUTTON_H, () => this.showModal(null), 16);
-    close.container.setPosition(x + 20, y + 242);
-
-    this.modal.push(panel, title, sound.container, volumeLabel, volumeValue, slider, controls.container, close.container);
-  }
-
-  private buildControls(w: number, h: number): void {
-    const panelH = 76 + CONTROLS.length * CONTROLS_ROW_H + BUTTON_H + 30;
-    const x = Math.round(w / 2 - CONTROLS_W / 2);
-    const y = Math.round(h / 2 - panelH / 2);
-    const panel = makePanel(this, CONTROLS_W, panelH, 0.98).setPosition(x, y).setStrokeStyle(2, COLORS.accent);
-    const title = this.add.text(w / 2, y + 36, 'Управление', textStyle(26, COLORS.accentText, true)).setOrigin(0.5);
-    const back = makeButton(this, 'Назад (Esc)', 160, BUTTON_H, () => this.showModal('settings'), 15);
-    back.container.setPosition(Math.round(w / 2 - 80), y + panelH - BUTTON_H - 16);
-    this.modal.push(panel, title, ...addControlsList(this, x + 24, y + 70, CONTROLS_W - 44), back.container);
   }
 
   private startGame(load: boolean): void {
