@@ -10,10 +10,9 @@ import Phaser from 'phaser';
 import { BUILDINGS, COLORS } from '../balance';
 import { beltTexture } from '../BootScene';
 import {
-  LEGENDARY, canBuyUpgrade, isUnlocked, upgradeCost, upgradeLevel, upgradeMax, upgradeTitle, upgradeValueText,
+  LEGENDARY, MISC_UPGRADES, buildingUpgradeGroups, canBuyUpgrade, isUnlocked, upgradeCost, upgradeLevel, upgradeMax,
+  upgradeTitle, upgradeValueText,
 } from '../sim/Progression';
-import { MACHINE_TYPES } from '../sim/types';
-import type { MachineType } from '../sim/types';
 import type { World } from '../sim/World';
 import { makeButton, makePanel, popIn, popOut, textStyle } from './widgets';
 
@@ -170,7 +169,7 @@ export class SkillTree {
     const width = panelW - 2 * PAD;
     let y = 0;
     y = this.addCategory('buildings', 'Постройки', y, width, (top) => this.addBuildings(world, top, width));
-    y = this.addCategory('misc', 'Прокачка misc', y, width, (top) => this.addRows(world, ['xp', 'demolish'], top, 0, width));
+    y = this.addCategory('misc', 'Прокачка misc', y, width, (top) => this.addRows(world, MISC_UPGRADES, top, 0, width));
     y = this.addCategory('legendary', 'Легендарные навыки', y, width, (top) => this.addLegendary(world, top, width));
     this.contentH = y;
     this.scrollTo(this.scroll);
@@ -207,14 +206,17 @@ export class SkillTree {
   }
 
   private addBuildings(world: World, y: number, width: number): number {
-    const blocks: BuildingBlock[] = MACHINE_TYPES.map((t: MachineType) => ({
-      name: BUILDINGS[t].name,
-      image: `bld_${t}`,
-      imageScale: (IMAGE - 8) / (BUILDINGS[t].size * 32),
-      locked: isUnlocked(world, t) ? '' : `Откроется на уровне ${BUILDINGS[t].unlockLevel}`,
-      upgrades: [`speed:${t}`, `output:${t}`],
-    }));
-    blocks.push({ name: 'Конвейер', image: beltTexture('straight', 0, 0), imageScale: 1.8, locked: '', upgrades: ['beltSpeed', 'beltCapacity'] });
+    const blocks: BuildingBlock[] = buildingUpgradeGroups().map((g) => {
+      const t = g.key;
+      if (t === 'belt') return { name: g.name, image: beltTexture('straight', 0, 0), imageScale: 1.8, locked: '', upgrades: g.upgrades };
+      return {
+        name: g.name,
+        image: `bld_${t}`,
+        imageScale: (IMAGE - 8) / (BUILDINGS[t].size * 32),
+        locked: isUnlocked(world, t) ? '' : `Откроется на уровне ${BUILDINGS[t].unlockLevel}`,
+        upgrades: g.upgrades,
+      };
+    });
 
     for (const b of blocks) {
       const s = this.scene;

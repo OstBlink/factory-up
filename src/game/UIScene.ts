@@ -1,20 +1,26 @@
 // HUD поверх игры (своя неподвижная камера): уровень и опыт, задание, кнопки режимов,
-// меню построек, выбор цвета ленты, панель здания, выбор рецепта, дерево навыков, подсказки и обучение.
+// меню построек, выбор цвета ленты, панель здания, выбор рецепта, дерево навыков, достижения, подсказки и обучение.
 
 import Phaser from 'phaser';
-import { BASE_Y, BELT_COLORS, BUILDINGS, COLORS, DEPOSITS, DEPOSIT_SIZE, ITEMS, OBSTACLES, PHASE2_LEVEL, PHASE2_SPEED_MULT, TUTORIAL_DEPOSIT } from './balance';
+import {
+  BASE_Y, BELT_COLORS, COLORS, DEPOSITS, DEPOSIT_SIZE, ITEMS, OBSTACLES, PHASE2_LEVEL, REMOTE_ZOOM_STEP, TUTORIAL_DEPOSIT,
+} from './balance';
 import type { GameScene, Mode } from './GameScene';
 import { skillPointsNeeded, xpToNext } from './sim/Progression';
 import { TUTORIAL, cheapestObstacle, tutorialWaiting } from './sim/Tutorial';
 import type { BuildingType, Dir, GameEvent, Machine } from './sim/types';
 import type { World } from './sim/World';
 import { QUICK_DELETE_HINT, QUICK_PAINT_HINT, isQuickDeleteOn, isQuickPaintOn, setQuickDeleteOn, setQuickPaintOn } from './Settings';
+import { REMOTE } from './Remote';
 import { Sound } from './Sound';
 import { track } from './Telemetry';
+import { AchievementToasts } from './ui/AchievementToasts';
+import { AchievementsWindow } from './ui/AchievementsWindow';
 import { BuildMenu } from './ui/BuildMenu';
 import { BuildingPanel } from './ui/BuildingPanel';
 import { ColorPicker } from './ui/ColorPicker';
 import { DebugPanel } from './ui/DebugPanel';
+import { FocusNav } from './ui/FocusNav';
 import { RecipeBook } from './ui/RecipeBook';
 import { RecipePicker } from './ui/RecipePicker';
 import { SkillTree } from './ui/SkillTree';
@@ -22,7 +28,7 @@ import { GoalGuide } from './ui/GoalGuide';
 import { JamWarning } from './ui/JamWarning';
 import { TutorialPointer } from './ui/TutorialPointer';
 import {
-  POPUP_MS, addTooltip, formatNumber, makeAttentionRing, makeButton, makePanel, popIn, popOut, pulseRing, stopRing, textStyle,
+  POPUP_MS, addTooltip, formatNumber, formatTime, makeAttentionRing, makeButton, makePanel, popIn, popOut, pulseRing, stopRing, textStyle,
 } from './ui/widgets';
 import type { Button } from './ui/widgets';
 
@@ -34,8 +40,6 @@ const BTN_GAP = 10;
 /** Кнопки, всплывающие над нижней панелью (поворот, цвет, быстрое удаление). */
 const POP_H = 38;
 const POP_GAP = 8;
-/** После этого уровня уведомление «Уровень N!» больше не показывается: уровни идут часто и только мешают. */
-const LEVEL_NOTICE_LAST_LEVEL = 19;
 
 /** Тексты обучения по шагам (номер шага — TUTORIAL в sim/Tutorial.ts). */
 const TUTORIAL_TEXT: Record<number, string> = {
@@ -49,6 +53,21 @@ const TUTORIAL_TEXT: Record<number, string> = {
   [TUTORIAL.demolish]: 'Монет хватает на снос препятствия! Кликни по скале или воде — у курсора видна цена',
   [TUTORIAL.coins]: 'Монеты дают за каждое выполненное задание: чем сложнее предмет, тем больше. Копи их на снос остальных препятствий',
 };
+
+/** Те же шаги для пульта (ТВ): вместо клавиш и мыши — кнопки HUD, рамка-курсор и «ОК». Остальные шаги — как в TUTORIAL_TEXT. */
+const REMOTE_TUTORIAL_TEXT: Record<number, string> = {
+  [TUTORIAL.drill]: 'Шаг 1: поставь бур на железное месторождение — выбери «Постройки» → «Бур», стрелками наведи рамку на подсвеченное месторождение и нажми ОК',
+  [TUTORIAL.belt]: 'Шаг 2: «Назад» — к кнопкам внизу. Включи «Конвейер» и протяни ленту от бура (оранжевая стрелка) к базе: ОК — начало, стрелки — путь, ОК — конец',
+  [TUTORIAL.smelter]: 'Новое задание — железные слитки. Плавильню можно поставить прямо на конвейер: «Постройки» → «Плавильня», наведи рамку на ленту — она встанет в разрыв',
+  [TUTORIAL.upgrades]: 'За уровни даются очки навыков. Открой «Улучшения» (слева сверху) и купи любое улучшение',
+  [TUTORIAL.controls]: 'Все кнопки пульта — в настройках: «Пауза» → «Настройки» → «Управление»',
+  [TUTORIAL.demolish]: 'Монет хватает на снос препятствия! Наведи рамку на скалу или воду и нажми ОК — рядом видна цена',
+};
+
+/** Подпись кнопки с клавишей в скобках; с пультом клавиатуры нет — только название. */
+function withKey(label: string, key: string): string {
+  return REMOTE ? label : `${label} (${key})`;
+}
 
 export class UIScene extends Phaser.Scene {
   private gameScene!: GameScene;
@@ -89,6 +108,12 @@ export class UIScene extends Phaser.Scene {
   /** Сколько очков показано в «шарике» (перерисовываем только при изменении). */
   private pointsShown = -1;
   private pauseButton!: Button;
+  /** Справа сверху, под «Пауза»: окно достижений. */
+  private achievementsButton!: Button;
+  /** Только с пультом: зум карты (колеса мыши нет). Справа от нижней панели. */
+  private zoomButtons: Button[] = [];
+  /** Фокус пульта на кнопках HUD (null — режим пульта выключен). Включает и выключает его GameScene. */
+  focus: FocusNav | null = null;
 
   // Подсказки и уведомления
   private toast!: Phaser.GameObjects.Text;
@@ -113,7 +138,7 @@ export class UIScene extends Phaser.Scene {
   private moneyText!: Phaser.GameObjects.Text;
   /** Подсказка у курсора: цена сноса препятствия. */
   private cursorHint!: Phaser.GameObjects.Text;
-  /** Уведомления этого кадра (уровень, открытия, артефакт) — показываются одной надписью. */
+  /** Уведомления этого кадра (артефакт, снос всех препятствий) — показываются одной надписью. */
   private pendingNotice = '';
 
   private buildMenu!: BuildMenu;
@@ -123,6 +148,8 @@ export class UIScene extends Phaser.Scene {
   private recipeBook!: RecipeBook;
   private debugPanel!: DebugPanel;
   private skillTree!: SkillTree;
+  private achievementsWindow!: AchievementsWindow;
+  private achievementToasts!: AchievementToasts;
 
   constructor() {
     super('UIScene');
@@ -140,6 +167,7 @@ export class UIScene extends Phaser.Scene {
     this.goalShown = 0;
     this.recipeBookOpen = false;
     this.pointsShown = -1;
+    this.zoomButtons = [];
     this.world.upgradeMenuOpen = false;
 
     this.createLevelPanel();
@@ -163,7 +191,12 @@ export class UIScene extends Phaser.Scene {
     this.debugPanel = new DebugPanel(this);
     this.debugPanel.container.setDepth(80);
     this.skillTree = new SkillTree(this, (id) => this.buyUpgrade(id), () => this.closeUpgrades());
+    this.achievementsWindow = new AchievementsWindow(this, { onClose: () => this.closeAchievements() }, 50);
+    this.achievementToasts = new AchievementToasts(this);
     this.notice.setDepth(60);
+    // Без прошлой позиции фокус встаёт на «Постройки» — с неё начинается игра.
+    const b = this.buildButton;
+    this.focus = REMOTE ? new FocusNav(this, () => ({ x: b.container.x + BTN_W / 2, y: b.container.y + BTN_H / 2 })) : null;
 
     // Сообщения от сцены игры.
     const g = this.gameScene.events;
@@ -186,7 +219,11 @@ export class UIScene extends Phaser.Scene {
     // J — справочник рецептов, F1 — отладочная панель (F1 перехватываем, чтобы браузер не открыл справку).
     this.input.keyboard?.on('keydown-J', () => this.toggleRecipeBook());
     // U — дерево навыков.
-    this.input.keyboard?.on('keydown-U', () => (this.skillTree.visible ? this.closeUpgrades() : this.openUpgrades()));
+    this.input.keyboard?.on('keydown-U', () => {
+      if (this.achievementsWindow.visible) return;
+      if (this.skillTree.visible) this.closeUpgrades();
+      else this.openUpgrades();
+    });
     this.input.keyboard?.addCapture('F1');
     this.input.keyboard?.on('keydown-F1', () => this.debugPanel.toggle());
 
@@ -224,16 +261,23 @@ export class UIScene extends Phaser.Scene {
 
   private createButtons(): void {
     const gs = this.gameScene;
-    this.buildButton = makeButton(this, 'Постройки (B)', BTN_W, BTN_H, () => this.toggleBuildMenu(), BTN_FONT, 'icon_build');
-    this.beltButton = makeButton(this, 'Конвейер (Q)', BTN_W, BTN_H, () => gs.setMode(gs.mode === 'belt' ? 'normal' : 'belt'), BTN_FONT, 'icon_belt');
-    this.deleteButton = makeButton(this, 'Удаление (E)', BTN_W, BTN_H, () => gs.setMode(gs.mode === 'delete' ? 'normal' : 'delete'), BTN_FONT, 'icon_delete');
-    this.recipeBookButton = makeButton(this, 'Рецепты (J)', BTN_W, BTN_H, () => this.toggleRecipeBook(), BTN_FONT, 'icon_recipes');
-    this.rotateButton = makeButton(this, 'Поворот (R)', BTN_W, POP_H, () => gs.rotate(), 15, 'icon_rotate');
+    this.buildButton = makeButton(this, withKey('Постройки', 'B'), BTN_W, BTN_H, () => this.toggleBuildMenu(), BTN_FONT, 'icon_build');
+    this.beltButton = makeButton(this, withKey('Конвейер', 'Q'), BTN_W, BTN_H, () => gs.setMode(gs.mode === 'belt' ? 'normal' : 'belt'), BTN_FONT, 'icon_belt');
+    this.deleteButton = makeButton(this, withKey('Удаление', 'E'), BTN_W, BTN_H, () => gs.setMode(gs.mode === 'delete' ? 'normal' : 'delete'), BTN_FONT, 'icon_delete');
+    this.recipeBookButton = makeButton(this, withKey('Рецепты', 'J'), BTN_W, BTN_H, () => this.toggleRecipeBook(), BTN_FONT, 'icon_recipes');
+    this.rotateButton = makeButton(this, withKey('Поворот', 'R'), BTN_W, POP_H, () => gs.rotate(), 15, 'icon_rotate');
     this.colorButton = makeButton(this, '', BTN_W, POP_H, () => this.toggleColorPicker(), 14);
     this.quickDeleteButton = makeButton(this, '', BTN_W + 40, POP_H, () => this.toggleQuickDelete(), 14);
     this.quickPaintButton = makeButton(this, '', BTN_W + 40, POP_H, () => this.toggleQuickPaint(), 14);
-    this.pauseButton = makeButton(this, 'Пауза (P)', 130, 36, () => gs.openPause(), 14, 'icon_pause');
-    this.upgradeButton = makeButton(this, 'Улучшения (U)', 180, 40, () => this.openUpgrades(), 15, 'icon_upgrade');
+    this.pauseButton = makeButton(this, withKey('Пауза', 'P'), 130, 36, () => gs.openPause(), 14, 'icon_pause');
+    this.upgradeButton = makeButton(this, withKey('Улучшения', 'U'), 180, 40, () => this.openUpgrades(), 15, 'icon_upgrade');
+    this.achievementsButton = makeButton(this, 'Достижения', 130, 36, () => this.openAchievements(), 14, 'icon_trophy');
+    if (REMOTE) {
+      this.zoomButtons = [
+        makeButton(this, '+', BTN_H, BTN_H, () => gs.zoomBy(REMOTE_ZOOM_STEP), 24),
+        makeButton(this, '−', BTN_H, BTN_H, () => gs.zoomBy(1 / REMOTE_ZOOM_STEP), 24),
+      ];
+    }
     this.createBadge();
     this.updateColorButton();
     this.updateQuickDeleteButton();
@@ -249,6 +293,7 @@ export class UIScene extends Phaser.Scene {
     addTooltip(this, this.quickPaintButton, QUICK_PAINT_HINT);
     addTooltip(this, this.pauseButton, 'Пауза: звук, управление, рестарт и выход в меню');
     addTooltip(this, this.upgradeButton, 'Дерево навыков: очки за уровни тратятся на улучшения (U)');
+    addTooltip(this, this.achievementsButton, 'Достижения: общие для всех миров, сохраняются и после новой игры');
   }
 
   /** «Шарик» с числом очков навыков в правом верхнем углу кнопки «Улучшения». */
@@ -321,9 +366,10 @@ export class UIScene extends Phaser.Scene {
     this.badge.setPosition(12 + 180 - 4, 88 + 4);
     this.buildingPanel.layout(w);
     this.pauseButton.container.setPosition(w - 142, 12);
+    this.achievementsButton.container.setPosition(w - 142, 54);
     this.timerPanel.setPosition(w - 142 - 12 - 150, 12);
     this.moneyPanel.setPosition(w - 142 - 12 - 150 - 12 - 140, 12);
-    this.phaseHint.setPosition(w - 12, 54);
+    this.phaseHint.setPosition(w - 12, 98);
     this.goalGuide.layout(w);
 
     // Нижняя панель — по центру экрана.
@@ -332,6 +378,7 @@ export class UIScene extends Phaser.Scene {
     const by = h - BTN_H - 12;
     const buttons = [this.buildButton, this.beltButton, this.deleteButton, this.recipeBookButton];
     buttons.forEach((b, i) => b.container.setPosition(bx + i * (BTN_W + BTN_GAP), by));
+    this.zoomButtons.forEach((b, i) => b.container.setPosition(bx + barW + BTN_GAP + i * (BTN_H + BTN_GAP), by));
     this.buildMenu.layout(bx + BTN_W / 2, by);
     this.layoutPopups();
 
@@ -342,6 +389,7 @@ export class UIScene extends Phaser.Scene {
     this.recipeBook.layout(w, h);
     this.debugPanel.layout(h);
     this.skillTree.rebuild();
+    this.achievementsWindow.rebuild();
   }
 
   /**
@@ -421,7 +469,7 @@ export class UIScene extends Phaser.Scene {
     this.goalBar.scaleX = this.goalShown;
 
     this.updateBadge(world.skillPoints);
-    if (this.pendingNotice && !this.skillTree.visible) {
+    if (this.pendingNotice && !this.skillTree.visible && !this.achievementsWindow.visible) {
       this.showNotice(this.pendingNotice);
       this.pendingNotice = '';
     }
@@ -442,6 +490,7 @@ export class UIScene extends Phaser.Scene {
       this.recipeBookButton.setActive(this.recipeBookOpen);
     }
     this.skillTree.update(delta);
+    this.achievementsWindow.update(delta);
     this.debugPanel.update(delta, this.gameScene, world);
     this.jamWarning.update(world, (x, y) => this.gameScene.cellToScreen(x, y));
     this.updateTutorial();
@@ -453,7 +502,7 @@ export class UIScene extends Phaser.Scene {
     const step = tutorialWaiting(this.world) ? -1 : this.world.tutorial;
     if (step === this.tutorialShown) return;
     this.tutorialShown = step;
-    const text = TUTORIAL_TEXT[step];
+    const text = (REMOTE ? REMOTE_TUTORIAL_TEXT[step] : undefined) ?? TUTORIAL_TEXT[step];
     if (!text) {
       this.tweens.killTweensOf(this.tutorialBox);
       this.tweens.add({ targets: this.tutorialBox, alpha: 0, duration: 400, onComplete: () => this.tutorialBox.setVisible(false) });
@@ -473,7 +522,8 @@ export class UIScene extends Phaser.Scene {
 
   /** Указатель обучения: на кнопку или клетку карты, о которой говорит текущий шаг. */
   private updatePointer(time: number): void {
-    this.pointer.point(this.tutorialShown >= 0 && !this.skillTree.visible ? this.pointerTarget(this.tutorialShown) : null);
+    const covered = this.skillTree.visible || this.achievementsWindow.visible;
+    this.pointer.point(this.tutorialShown >= 0 && !covered ? this.pointerTarget(this.tutorialShown) : null);
     this.pointer.update(time);
   }
 
@@ -524,8 +574,19 @@ export class UIScene extends Phaser.Scene {
   }
 
   private onSelect(machineId: number | null): void {
-    if (machineId === null) this.buildingPanel.hide();
-    else this.buildingPanel.show(machineId);
+    if (machineId === null) {
+      this.buildingPanel.hide();
+      return;
+    }
+    this.buildingPanel.show(machineId);
+    this.focusPanel(this.buildingPanel.container);
+  }
+
+  /** Пульт: открылось окно — фокус переходит в него (на ближайший к его центру элемент). */
+  private focusPanel(panel: Phaser.GameObjects.Container): void {
+    if (!this.focus) return;
+    const b = panel.getBounds();
+    this.focus.moveTo(b.centerX, b.centerY);
   }
 
   private onRemoved(entityId: number): void {
@@ -538,20 +599,16 @@ export class UIScene extends Phaser.Scene {
     if (!m || m.kind !== 'machine') return;
     this.buildingPanel.show(machineId);
     this.recipePicker.show(m as Machine);
+    this.focusPanel(this.recipePicker.container);
   }
 
   private onSimEvent(ev: GameEvent): void {
+    // О новом уровне, открытой постройке и фазе 2 теперь сообщают достижения — здесь только «покачивание» панелей.
     if (ev.type === 'unlock') {
-      const names = ev.types.map((t) => BUILDINGS[t].name).join(', ');
-      this.addNotice(`Открыто: ${names}!  Смотри меню построек (B)`);
       this.tweens.add({ targets: this.buildButton.container, scale: 1.1, duration: 200, yoyo: true, repeat: 5 });
     }
     if (ev.type === 'levelUp') {
       this.tweens.add({ targets: this.levelPanel, scale: 1.08, duration: 160, yoyo: true, ease: 'Quad.easeOut' });
-      if (ev.level <= LEVEL_NOTICE_LAST_LEVEL) {
-        const points = ev.points > 0 ? ` +${ev.points} ${pointsWord(ev.points)} навыков — кнопка «Улучшения» (U)` : '';
-        this.addNotice(`Уровень ${ev.level}!${points}`);
-      }
       // Игра под деревом навыков идёт дальше: новые очки сразу видны в окне.
       if (this.skillTree.visible) this.skillTree.rebuild();
     }
@@ -562,7 +619,7 @@ export class UIScene extends Phaser.Scene {
     if (ev.type === 'currencyRetired') {
       this.addNotice(`Все препятствия снесены! Монеты превращены в опыт (+${ev.xp}).\nДальше задания дают больше опыта вместо монет`);
     }
-    if (ev.type === 'phase') this.showPhase(ev.phase);
+    if (ev.type === 'phase') this.tweens.add({ targets: this.timerPanel, scale: 1.12, duration: 200, yoyo: true, repeat: 3 });
     if (ev.type === 'goalDone') {
       this.tweens.add({ targets: this.goalPanel, scale: 1.05, duration: 160, yoyo: true, ease: 'Quad.easeOut' });
       this.goalShown = 0;
@@ -576,14 +633,42 @@ export class UIScene extends Phaser.Scene {
 
   /** Открыть дерево навыков (кнопка «Улучшения» или U). Игра идёт, но управление картой заблокировано. */
   openUpgrades(): void {
-    if (this.skillTree.visible) return;
+    if (this.skillTree.visible || this.achievementsWindow.visible) return;
+    this.closeSmallPanels();
+    this.world.upgradeMenuOpen = true;
+    this.skillTree.show(this.world);
+    track('skill_tree_opened', { level: this.world.level, skill_points: this.world.skillPoints });
+    Sound.click();
+  }
+
+  /** Перед большим окном (дерево навыков, достижения) закрываем мелкие. */
+  private closeSmallPanels(): void {
     this.recipePicker.hide();
     this.recipeBook.hide();
     this.colorPicker.hide();
     this.buildMenu.setOpen(false);
+  }
+
+  /** Окно достижений (кнопка справа сверху). Как и дерево навыков: игра идёт, карта не управляется. */
+  private openAchievements(): void {
+    if (this.achievementsWindow.visible) return;
+    if (this.skillTree.visible) this.closeUpgrades();
+    this.closeSmallPanels();
     this.world.upgradeMenuOpen = true;
-    this.skillTree.show(this.world);
+    this.achievementsWindow.show();
     Sound.click();
+  }
+
+  private closeAchievements(): void {
+    this.achievementsWindow.hide();
+    this.world.upgradeMenuOpen = false;
+  }
+
+  /** Из GameScene: получены новые достижения — уведомление сверху, открытое окно обновляется. */
+  showAchievements(ids: string[]): void {
+    if (ids.length === 0) return;
+    this.achievementToasts.push(ids);
+    this.achievementsWindow.rebuild();
   }
 
   /** Закрыть дерево навыков: неистраченные очки остаются на кнопке «Улучшения». */
@@ -599,7 +684,7 @@ export class UIScene extends Phaser.Scene {
       Sound.error();
       return;
     }
-    track('upgrade_selected', { upgrade_id: id, level: w.level, phase: w.phase, play_time_sec: Math.round(w.playTime), auto: false });
+    track('upgrade_selected', { upgrade_id: id, level: w.level, phase: w.phase, play_time_sec: Math.round(w.playTime), skill_points_left: w.skillPoints });
     Sound.click();
     this.skillTree.rebuild();
   }
@@ -620,6 +705,7 @@ export class UIScene extends Phaser.Scene {
     }
     const b = this.colorButton.container;
     this.colorPicker.show(b.x + BTN_W / 2, b.y, this.gameScene.beltColor);
+    this.focusPanel(this.colorPicker.container);
   }
 
   private updateColorButton(): void {
@@ -630,12 +716,14 @@ export class UIScene extends Phaser.Scene {
 
   private toggleQuickDelete(): void {
     setQuickDeleteOn(!isQuickDeleteOn());
+    track('setting_changed', { setting: 'quick_delete', value: isQuickDeleteOn() });
     this.updateQuickDeleteButton();
     Sound.click();
   }
 
   private toggleQuickPaint(): void {
     setQuickPaintOn(!isQuickPaintOn());
+    track('setting_changed', { setting: 'quick_paint', value: isQuickPaintOn() });
     this.updateQuickPaintButton();
     Sound.click();
   }
@@ -665,30 +753,6 @@ export class UIScene extends Phaser.Scene {
     this.tweens.add({ targets: this.toast, alpha: 0, delay: 1300, duration: 400 });
   }
 
-  /** Крупная надпись о начале новой фазы поверх всего экрана. */
-  private showPhase(phase: number): void {
-    const w = this.scale.width;
-    const y = Math.round(this.scale.height * 0.4);
-    const band = this.add.rectangle(w / 2, y, w, 150, 0x05070a, 0.85);
-    const title = this.add.text(w / 2, y - 22, `Фаза ${phase}`, textStyle(60, COLORS.accentText, true)).setOrigin(0.5);
-    title.setStroke('#0f1115', 8);
-    const sub = this.add.text(w / 2, y + 40, `Всё производство было ускорено в ${PHASE2_SPEED_MULT} раза`, textStyle(22, COLORS.text, true)).setOrigin(0.5);
-    const parts = [band, title, sub];
-    for (const o of parts) o.setDepth(70);
-
-    band.scaleY = 0;
-    title.setScale(0.3).setAlpha(0);
-    sub.setAlpha(0);
-    this.tweens.add({ targets: band, scaleY: 1, duration: 250, ease: 'Cubic.easeOut' });
-    this.tweens.add({ targets: title, scale: 1, alpha: 1, delay: 120, duration: 450, ease: 'Back.easeOut' });
-    this.tweens.add({ targets: sub, alpha: 1, delay: 400, duration: 400 });
-    this.tweens.add({
-      targets: parts, alpha: 0, delay: 4000, duration: 600,
-      onComplete: () => parts.forEach((o) => o.destroy()),
-    });
-    this.tweens.add({ targets: this.timerPanel, scale: 1.12, duration: 200, yoyo: true, repeat: 3 });
-  }
-
   private showNotice(text: string): void {
     this.notice.setText(text);
     this.tweens.killTweensOf(this.notice);
@@ -702,14 +766,14 @@ export class UIScene extends Phaser.Scene {
   // ---------------------------------------------------------------------------
 
   toggleBuildMenu(): void {
-    if (this.skillTree.visible) return;
+    if (this.skillTree.visible || this.achievementsWindow.visible) return;
     this.colorPicker.hide();
     this.buildMenu.toggle();
   }
 
   /** Справочник рецептов: открыть или закрыть (пока выбирается улучшение — нельзя). */
   toggleRecipeBook(): void {
-    if (this.skillTree.visible) return;
+    if (this.skillTree.visible || this.achievementsWindow.visible) return;
     Sound.click();
     if (this.recipeBook.visible) {
       this.recipeBook.hide();
@@ -720,8 +784,18 @@ export class UIScene extends Phaser.Scene {
     track('recipe_book_opened', { level: this.world.level });
   }
 
+  /** Открыто ли какое-нибудь окно HUD (с пультом стрелки тогда ходят по его кнопкам, а не по карте). */
+  hasOpenPanel(): boolean {
+    return this.achievementsWindow.visible || this.skillTree.visible || this.colorPicker.visible || this.recipeBook.visible
+      || this.recipePicker.visible || this.buildMenu.isOpen || this.buildingPanel.visible;
+  }
+
   /** Закрывает верхнее открытое окно. Возвращает false, если закрывать было нечего. */
   closePanels(): boolean {
+    if (this.achievementsWindow.visible) {
+      this.closeAchievements();
+      return true;
+    }
     if (this.skillTree.visible) {
       this.closeUpgrades();
       return true;
@@ -766,24 +840,4 @@ export class UIScene extends Phaser.Scene {
   isPointerOverUI(pointer: Phaser.Input.Pointer): boolean {
     return this.input.hitTestPointer(pointer).length > 0;
   }
-}
-
-/** «очко», «очка» или «очков» — по числу. */
-function pointsWord(n: number): string {
-  const d = n % 10;
-  const dd = n % 100;
-  if (d === 1 && dd !== 11) return 'очко';
-  if (d >= 2 && d <= 4 && (dd < 12 || dd > 14)) return 'очка';
-  return 'очков';
-}
-
-/** Время в виде мм:сс (или ч:мм:сс после часа игры). */
-function formatTime(seconds: number): string {
-  const total = Math.floor(seconds);
-  const h = Math.floor(total / 3600);
-  const m = Math.floor((total % 3600) / 60);
-  const sec = total % 60;
-  const mm = String(m).padStart(2, '0');
-  const ss = String(sec).padStart(2, '0');
-  return h > 0 ? `${h}:${mm}:${ss}` : `${mm}:${ss}`;
 }

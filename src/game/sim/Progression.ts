@@ -2,7 +2,7 @@
 // (очки навыков за уровни, улучшения с потолком прокачки и легендарные навыки).
 
 import {
-  ARTIFACT_CHANCE, ARTIFACT_XP_SHARE, BELT_CAPACITY, BELT_SPEED, BUILDINGS, BUILD_MENU_ORDER, DEMOLISH_COST_BASE,
+  ARTIFACT_CHANCE, ARTIFACT_COOLDOWN, ARTIFACT_XP_SHARE, BELT_CAPACITY, BELT_SPEED, BUILDINGS, BUILD_MENU_ORDER, DEMOLISH_COST_BASE,
   DEMOLISH_COST_MIN, DEMOLISH_UPGRADE_STEP, EXPERIENCED_BUILDER_MULT, ITEMS, PHASE2_LEVEL, PHASE2_SPEED_MULT,
   PHASE2_XP_COST_MULT, SKILL_POINTS_LEVEL_10, SKILL_POINTS_LEVEL_5, SKILL_POINTS_PER_LEVEL, TIER_XP,
   UPGRADE_BELT_CAPACITY_STEP, UPGRADE_BELT_SPEED_STEP, UPGRADE_COST, UPGRADE_MAX, UPGRADE_OUTPUT_STEP,
@@ -122,7 +122,7 @@ export type LegendaryId = 'stabilization' | 'builder' | 'archaeologist';
 export const LEGENDARY: { id: LegendaryId; title: string; text: string }[] = [
   { id: 'stabilization', title: 'Временная стабилизация', text: 'Все здания выполняют свою задачу за 1 секунду (до ускорений)' },
   { id: 'builder', title: 'Опытный строитель', text: 'Очков навыков за уровень в 3 раза больше' },
-  { id: 'archaeologist', title: 'Археолог', text: 'С каждой добытой руды 0,1% шанс найти артефакт: +25% опыта до следующего уровня' },
+  { id: 'archaeologist', title: 'Археолог', text: 'За каждый цикл бура 0,1% шанс найти артефакт: +25% опыта до следующего уровня (не чаще раза в секунду)' },
 ];
 
 function stacks(world: World, id: string): number {
@@ -203,16 +203,39 @@ export function buyUpgrade(world: World, id: string): boolean {
   return true;
 }
 
+/** Группа вкладки «Постройки» дерева навыков: здание (или конвейер) и его улучшения. */
+export interface UpgradeGroup {
+  key: MachineType | 'belt';
+  name: string;
+  upgrades: string[];
+}
+
+/** Вкладка «Постройки»: у каждого производственного здания и у конвейера — скорость и предметы за цикл. */
+export function buildingUpgradeGroups(): UpgradeGroup[] {
+  return [
+    ...MACHINE_TYPES.map((t) => ({ key: t, name: BUILDINGS[t].name, upgrades: [`speed:${t}`, `output:${t}`] })),
+    { key: 'belt', name: BUILDINGS.belt.name, upgrades: ['beltSpeed', 'beltCapacity'] },
+  ];
+}
+
+/** Вкладка «Прокачка misc»: опыт и снос препятствий. */
+export const MISC_UPGRADES = ['xp', 'demolish'];
+
 /**
  * Все улучшения дерева навыков. Список собирается из типов зданий и легендарных навыков,
  * поэтому новое здание или навык попадёт в подсчёт очков сам.
  */
 export function allUpgradeIds(): string[] {
   return [
-    ...MACHINE_TYPES.flatMap((t) => [`speed:${t}`, `output:${t}`]),
-    'beltSpeed', 'beltCapacity', 'xp', 'demolish',
+    ...buildingUpgradeGroups().flatMap((g) => g.upgrades),
+    ...MISC_UPGRADES,
     ...LEGENDARY.map((l) => `legend:${l.id}`),
   ];
+}
+
+/** Куплены ли все секции у всех улучшений ids. */
+export function isMaxed(world: World, ids: string[]): boolean {
+  return ids.every((id) => stacks(world, id) >= upgradeMax(id));
 }
 
 /** Сколько очков навыков нужно, чтобы докупить всё, что ещё не куплено. 0 — прокачано всё. */
@@ -225,9 +248,14 @@ export function clampUpgrades(world: World): void {
   for (const id of Object.keys(world.upgrades)) world.upgrades[id] = Math.min(world.upgrades[id], upgradeMax(id));
 }
 
-/** «Археолог»: с каждой добытой рудой — шанс найти артефакт (доля опыта до следующего уровня). */
+/**
+ * «Археолог»: вызывается один раз за цикл бура — шанс найти артефакт (доля опыта до следующего уровня).
+ * После находки ARTIFACT_COOLDOWN секунд шанс не проверяется вовсе.
+ */
 export function rollArtifact(world: World): void {
-  if (!hasLegendary(world, 'archaeologist') || Math.random() >= ARTIFACT_CHANCE) return;
+  if (!hasLegendary(world, 'archaeologist') || world.playTime < world.artifactReadyAt) return;
+  if (Math.random() >= ARTIFACT_CHANCE) return;
+  world.artifactReadyAt = world.playTime + ARTIFACT_COOLDOWN;
   const xp = Math.round(xpToNext(world.level) * ARTIFACT_XP_SHARE);
   world.events.push({ type: 'artifact', xp });
   addXp(world, xp, false);

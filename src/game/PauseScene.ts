@@ -6,7 +6,9 @@ import Phaser from 'phaser';
 import { COLORS, PAUSE_BLUR_STRENGTH } from './balance';
 import type { GameScene } from './GameScene';
 import { TUTORIAL } from './sim/Tutorial';
+import { REMOTE, onRemoteKey } from './Remote';
 import { Sound } from './Sound';
+import { FocusNav } from './ui/FocusNav';
 import { addControlsWindow, addSettingsWindow } from './ui/SettingsWindow';
 import { TutorialPointer } from './ui/TutorialPointer';
 import { addTooltip, makeButton, makePanel, textStyle } from './ui/widgets';
@@ -42,18 +44,28 @@ export class PauseScene extends Phaser.Scene {
 
     const kb = this.input.keyboard;
     kb?.on('keydown-P', () => this.resumeGame());
-    // Esc — на шаг назад: управление → настройки → пауза → игра.
-    kb?.on('keydown-ESC', () => {
-      if (this.view === 'controls') this.showView('settings');
-      else if (this.view !== 'main') this.showView('main');
-      else this.resumeGame();
-    });
+    // Esc (или «Назад» на пульте) — на шаг назад: управление → настройки → пауза → игра.
+    if (REMOTE) this.setupRemote();
+    else kb?.on('keydown-ESC', () => this.goBack());
 
     this.scale.on('resize', this.build, this);
     this.events.once('shutdown', () => {
       this.scale.off('resize', this.build, this);
       this.removeBlur();
     });
+  }
+
+  private goBack(): void {
+    if (this.view === 'controls') this.showView('settings');
+    else if (this.view !== 'main') this.showView('main');
+    else this.resumeGame();
+  }
+
+  /** Пульт: стрелки и «ОК» — по кнопкам окна, «Назад» — как Esc. */
+  private setupRemote(): void {
+    const focus = new FocusNav(this, () => ({ x: this.scale.width / 2, y: 0 }));
+    const off = onRemoteKey((key) => (key === 'back' ? this.goBack() : focus.handle(key)));
+    this.events.once('shutdown', off);
   }
 
   /** Размываем всё, что под паузой: мир (GameScene) и интерфейс (UIScene). */

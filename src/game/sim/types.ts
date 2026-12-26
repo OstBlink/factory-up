@@ -158,7 +158,9 @@ export type GameEvent =
   /** Снесено препятствие (номер в OBSTACLES). */
   | { type: 'obstacleCleared'; index: number; cost: number }
   /** Препятствий не осталось: монеты превращены в опыт, задания дальше дают опыт вместо монет. */
-  | { type: 'currencyRetired'; xp: number };
+  | { type: 'currencyRetired'; xp: number }
+  /** Выполнено условие достижения (sec — игровое время мира в этот момент), см. sim/Achievements.ts. */
+  | { type: 'achievement'; id: string; sec: number };
 
 /** Результат проверки места для постройки. */
 export interface PlaceCheck {

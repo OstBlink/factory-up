@@ -353,6 +353,32 @@ export class BootScene extends Phaser.Scene {
     });
     // Улучшения: треугольник вверх.
     draw('icon_upgrade', () => g.fillTriangle(18, 4, 33, 31, 3, 31));
+    // Достижения: кубок — чаша, ножка и подставка.
+    draw('icon_trophy', () => {
+      g.fillRoundedRect(8, 3, 20, 15, { tl: 0, tr: 0, bl: 9, br: 9 });
+      g.lineStyle(3, 0xffffff, 1);
+      g.strokeCircle(7, 9, 4);
+      g.strokeCircle(29, 9, 4);
+      g.fillRect(15, 17, 6, 8);
+      g.fillRoundedRect(9, 25, 18, 7, 2);
+    });
+    // Звезда: пять лучей.
+    draw('icon_star', () => {
+      const points: Phaser.Math.Vector2[] = [];
+      for (let i = 0; i < 10; i++) {
+        const r = i % 2 === 0 ? 16 : 7;
+        const a = -Math.PI / 2 + (i * Math.PI) / 5;
+        points.push(new Phaser.Math.Vector2(18 + r * Math.cos(a), 19 + r * Math.sin(a)));
+      }
+      g.fillPoints(points, true);
+    });
+    // Часы: круг и стрелки.
+    draw('icon_clock', () => {
+      g.lineStyle(4, 0xffffff, 1);
+      g.strokeCircle(18, 18, 14);
+      g.lineBetween(18, 18, 18, 9);
+      g.lineBetween(18, 18, 25, 21);
+    });
   }
 
   private makeMiscTextures(g: Phaser.GameObjects.Graphics): void {

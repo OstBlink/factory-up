@@ -1,16 +1,21 @@
-// Стартовый экран: название, «Продолжить» (если есть сохранение), «Новая игра» с подтверждением
-// и «Настройки» (звук, громкость, управление). На фоне — небольшая «фабрика»: четыре цветные ленты
+// Стартовый экран: название, «Продолжить» (если есть сохранение), «Новая игра» с подтверждением,
+// «Достижения» (здесь же их сброс) и «Настройки» (звук, громкость, управление). На фоне — небольшая «фабрика»: четыре цветные ленты
 // и две вертикальные дорожки, которые пересекают их по мостам, делятся сплиттером и вливаются объединителями.
 
 import Phaser from 'phaser';
 import { CELL, COLORS, ITEMS } from './balance';
 import { beltTexture } from './BootScene';
+import { earnedAchievements, resetAchievements } from './sim/Achievements';
 import { clearSave, hasSave } from './sim/Save';
 import type { Dir, ItemId } from './sim/types';
+import { REMOTE, onRemoteKey } from './Remote';
 import { Sound } from './Sound';
 import { startSession } from './Telemetry';
+import { AchievementsWindow } from './ui/AchievementsWindow';
+import { FocusNav } from './ui/FocusNav';
 import { addControlsWindow, addSettingsWindow } from './ui/SettingsWindow';
 import { makeButton, makePanel, textStyle } from './ui/widgets';
+import type { Button } from './ui/widgets';
 
 export const GAME_TITLE = 'Factory UP!';
 
@@ -66,7 +71,10 @@ interface BgItem {
   speed: number;
 }
 
-type ModalView = 'settings' | 'controls';
+type ModalView = 'settings' | 'controls' | 'achievements' | 'resetAchievements';
+
+/** Глубина окон меню (поверх фона и кнопок). */
+const MODAL_DEPTH = 10;
 
 export class MenuScene extends Phaser.Scene {
   private bg: Phaser.GameObjects.GameObject[] = [];
@@ -74,8 +82,12 @@ export class MenuScene extends Phaser.Scene {
   private modal: Phaser.GameObjects.GameObject[] = [];
   private emitters: BgEmitter[] = [];
   private items: BgItem[] = [];
-  /** Открытое окно настроек (или null). */
+  /** Открытое окно (или null). */
   private view: ModalView | null = null;
+  /** Окно достижений, пока оно открыто. */
+  private achievementsWindow: AchievementsWindow | null = null;
+  /** Галочка «и лучшее время» в вопросе о сбросе достижений. */
+  private resetTimes = false;
 
   constructor() {
     super('MenuScene');
@@ -87,7 +99,14 @@ export class MenuScene extends Phaser.Scene {
     this.cameras.main.setBackgroundColor(COLORS.mapBg);
     this.build();
     this.scale.on('resize', this.build, this);
-    this.input.keyboard?.on('keydown-ESC', () => this.showModal(this.view === 'controls' ? 'settings' : null));
+    if (REMOTE) {
+      // Пульт: стрелки и «ОК» — по кнопкам, «Назад» — как Esc.
+      const focus = new FocusNav(this, () => ({ x: this.scale.width / 2, y: 0 }));
+      const off = onRemoteKey((key) => (key === 'back' ? this.showModal(this.backView()) : focus.handle(key)));
+      this.events.once('shutdown', off);
+    } else {
+      this.input.keyboard?.on('keydown-ESC', () => this.showModal(this.backView()));
+    }
     this.events.once('shutdown', () => this.scale.off('resize', this.build, this));
   }
 
@@ -234,6 +253,7 @@ export class MenuScene extends Phaser.Scene {
 
   update(_time: number, delta: number): void {
     this.stepBackground(Math.min(delta, 100) / 1000);
+    this.achievementsWindow?.update(delta);
   }
 
   // ---------------------------------------------------------------------------
@@ -246,8 +266,8 @@ export class MenuScene extends Phaser.Scene {
     const panelW = Math.min(520, w - 32);
     const top = cy - 175;
     const saved = hasSave();
-    const touchOnly = isTouchOnly();
-    const buttonsCount = saved ? 3 : 2;
+    const touchOnly = !REMOTE && isTouchOnly(); // на ТВ с пультом предупреждение о мыши не нужно
+    const buttonsCount = saved ? 4 : 3;
     const panelH = 135 + buttonsCount * 58 + (touchOnly ? 60 : 12);
     const panel = makePanel(this, panelW, panelH, 0.95).setPosition(cx - panelW / 2, top);
     const title = this.add.text(cx, cy - 130, GAME_TITLE, textStyle(52, COLORS.accentText, true)).setOrigin(0.5);
@@ -265,7 +285,10 @@ export class MenuScene extends Phaser.Scene {
       y += 58;
     };
     if (saved) addButton('Продолжить', () => this.startGame(true), true);
-    addButton('Новая игра', () => (saved ? this.confirmNewGame() : this.startGame(false)), !saved);
+    // Подтверждение нужно, если есть что терять: сохранение или достижения (их можно сбросить там же).
+    const ask = saved || earnedAchievements().size > 0;
+    addButton('Новая игра', () => (ask ? this.confirmNewGame(saved) : this.startGame(false)), !saved);
+    addButton('Достижения', () => this.showModal('achievements'), false);
     addButton('Настройки', () => this.showModal('settings'), false);
 
     // На сенсорном экране честно говорим, что игра рассчитана на мышь и клавиатуру.
@@ -276,38 +299,87 @@ export class MenuScene extends Phaser.Scene {
     }
   }
 
-  /** «Новая игра» при наличии сохранения: спрашиваем подтверждение. */
-  private confirmNewGame(): void {
+  /**
+   * «Новая игра», когда есть что терять: подтверждение (если есть сохранение) и вопрос,
+   * сбросить ли достижения (галочка, по умолчанию выключена; лучшее время при этом остаётся).
+   */
+  private confirmNewGame(saved: boolean): void {
     const w = this.scale.width;
     const h = this.scale.height;
+    const hasAchievements = earnedAchievements().size > 0;
+    const boxH = hasAchievements ? 210 : 160;
+    const top = h / 2 - boxH / 2;
     const items: Phaser.GameObjects.GameObject[] = [];
     const dim = this.add.rectangle(0, 0, w, h, 0x05070a, 0.75).setOrigin(0, 0).setInteractive();
-    const box = makePanel(this, 380, 160, 1).setPosition(w / 2 - 190, h / 2 - 80).setStrokeStyle(2, COLORS.accent);
-    const text = this.add.text(w / 2, h / 2 - 40, 'Начать заново?\nТекущий прогресс будет потерян.', { ...textStyle(16), align: 'center' }).setOrigin(0.5);
+    const box = makePanel(this, 380, boxH, 1).setPosition(w / 2 - 190, top).setStrokeStyle(2, COLORS.accent);
+    const message = saved ? 'Начать заново?\nТекущий прогресс будет потерян.' : 'Начать новую игру?';
+    const text = this.add.text(w / 2, top + 40, message, { ...textStyle(16), align: 'center' }).setOrigin(0.5);
+    items.push(dim, box, text);
+    let resetAll = false;
+    if (hasAchievements) {
+      const check = this.makeCheckbox('Сбросить достижения', 300, () => resetAll, (v) => (resetAll = v));
+      check.container.setPosition(w / 2 - 150, top + 84);
+      items.push(check.container);
+    }
     const close = () => items.forEach((o) => o.destroy());
-    const yes = makeButton(this, 'Да, заново', 150, 40, () => {
+    const yes = makeButton(this, saved ? 'Да, заново' : 'Начать', 150, 40, () => {
       close();
+      if (resetAll) resetAchievements(false);
       clearSave();
       this.startGame(false);
     }, 15);
-    yes.container.setPosition(w / 2 - 160, h / 2 + 18);
+    yes.container.setPosition(w / 2 - 160, top + boxH - 58);
     const no = makeButton(this, 'Отмена', 150, 40, close, 15);
-    no.container.setPosition(w / 2 + 10, h / 2 + 18);
-    items.push(dim, box, text, yes.container, no.container);
+    no.container.setPosition(w / 2 + 10, top + boxH - 58);
+    items.push(yes.container, no.container);
     this.ui.push(...items);
+  }
+
+  /** Галочка: кнопка с квадратиком, клик переключает значение. */
+  private makeCheckbox(label: string, width: number, get: () => boolean, set: (v: boolean) => void): Button {
+    const b = makeButton(this, label, width, 38, () => {
+      set(!get());
+      paint();
+      Sound.click();
+    }, 15, 'icon_check_off');
+    const paint = () => {
+      b.setLabel(label, get() ? 'icon_check_on' : 'icon_check_off');
+      b.setActive(get());
+    };
+    paint();
+    return b;
   }
 
   // ---------------------------------------------------------------------------
   // Настройки
   // ---------------------------------------------------------------------------
 
-  /** Показать окно настроек, список управления или закрыть окно (null). */
+  /** Куда ведёт Esc из открытого окна. */
+  private backView(): ModalView | null {
+    if (this.view === 'controls') return 'settings';
+    if (this.view === 'resetAchievements') return 'achievements';
+    return null;
+  }
+
+  /** Показать окно настроек, список управления, достижения (и вопрос об их сбросе) или закрыть окно (null). */
   private showModal(view: ModalView | null): void {
     if (view !== this.view) Sound.click();
+    if (view === 'resetAchievements' && this.view !== view) this.resetTimes = false;
     this.view = view;
     for (const o of this.modal) o.destroy();
     this.modal = [];
+    this.achievementsWindow?.destroy();
+    this.achievementsWindow = null;
     if (!view) return;
+    if (view === 'achievements') {
+      // У окна достижений своё затемнение и своя прокрутка.
+      this.achievementsWindow = new AchievementsWindow(this, {
+        onClose: () => this.showModal(null),
+        onReset: () => this.showModal('resetAchievements'),
+      }, MODAL_DEPTH);
+      this.achievementsWindow.show(false);
+      return;
+    }
     const w = this.scale.width;
     const h = this.scale.height;
     // Затемнение ловит клики, чтобы под окном ничего не нажималось.
@@ -318,10 +390,33 @@ export class MenuScene extends Phaser.Scene {
         onClose: () => this.showModal(null),
         refresh: () => this.showModal('settings'),
       }).objects);
-    } else {
+    } else if (view === 'controls') {
       this.modal.push(...addControlsWindow(this, w, h, () => this.showModal('settings')));
+    } else {
+      this.modal.push(...this.addResetConfirm(w, h));
     }
-    for (const o of this.modal) (o as unknown as Phaser.GameObjects.Components.Depth).setDepth(10);
+    for (const o of this.modal) (o as unknown as Phaser.GameObjects.Components.Depth).setDepth(MODAL_DEPTH);
+  }
+
+  /** «Вы уверены?» перед сбросом достижений. Лучшее время сбрасывается, только если поставить галочку. */
+  private addResetConfirm(w: number, h: number): Phaser.GameObjects.GameObject[] {
+    const boxW = 400;
+    const boxH = 220;
+    const x = Math.round(w / 2 - boxW / 2);
+    const y = Math.round(h / 2 - boxH / 2);
+    const box = makePanel(this, boxW, boxH, 1).setPosition(x, y).setStrokeStyle(2, COLORS.bad);
+    const text = this.add.text(w / 2, y + 44, 'Вы уверены?\nВсе достижения будут сброшены.', { ...textStyle(16), align: 'center' }).setOrigin(0.5);
+    const check = this.makeCheckbox('Сбросить и лучшее время', 320, () => this.resetTimes, (v) => (this.resetTimes = v));
+    check.container.setPosition(w / 2 - 160, y + 90);
+    const yes = makeButton(this, 'Да, сбросить', 160, 40, () => {
+      resetAchievements(this.resetTimes);
+      this.build(); // кнопка «Новая игра» могла перестать спрашивать
+      this.showModal('achievements');
+    }, 15);
+    yes.container.setPosition(w / 2 - 170, y + boxH - 60);
+    const no = makeButton(this, 'Отмена', 160, 40, () => this.showModal('achievements'), 15);
+    no.container.setPosition(w / 2 + 10, y + boxH - 60);
+    return [box, text, check.container, yes.container, no.container];
   }
 
   private startGame(load: boolean): void {

@@ -32,6 +32,10 @@ export const CAMERA_PAN_SPEED = 900;
 export const CAMERA_ZOOM_STEP = 1.12;
 /** На сколько пикселей экрана камера может заходить за край карты (чтобы края не прятались под интерфейсом). */
 export const CAMERA_EDGE_MARGIN = 160;
+/** Пульт: курсор ближе к краю экрана, чем эта доля экрана, — камера едет за ним. */
+export const REMOTE_CURSOR_EDGE = 0.25;
+/** Пульт: во сколько раз меняют зум кнопки «＋» и «－». */
+export const REMOTE_ZOOM_STEP = 1.25;
 
 /** Сила размытия фона во время паузы. */
 export const PAUSE_BLUR_STRENGTH = 2;
@@ -408,9 +412,13 @@ export const UPGRADE_COST = {
   legendary: 15,
 };
 
-/** Легендарный навык «Археолог»: шанс найти артефакт с каждой добытой руды и его награда (доля цены уровня). */
+/**
+ * Легендарный навык «Археолог»: шанс найти артефакт за цикл бура (один бросок за цикл, сколько бы руды он ни добыл)
+ * и награда (доля цены уровня). После находки ARTIFACT_COOLDOWN секунд игрового времени шанс не проверяется.
+ */
 export const ARTIFACT_CHANCE = 0.001;
 export const ARTIFACT_XP_SHARE = 0.25;
+export const ARTIFACT_COOLDOWN = 1;
 /** «Временная стабилизация»: базовое время цикла любого здания, сек. */
 export const STABILIZED_CYCLE_TIME = 1;
 /** «Опытный строитель»: во сколько раз больше очков навыков за уровень. */
@@ -421,6 +429,22 @@ export const EXPERIENCED_BUILDER_MULT = 3;
 // ---------------------------------------------------------------------------
 
 export const SAVE_KEY = 'factory-game-save';
+/** Полученные достижения и лучшее время — отдельно от сохранения мира: они переживают новую игру. */
+export const ACHIEVEMENTS_KEY = 'factory-achievements';
+/** Как часто мир проверяет условия достижений, сек игрового времени. */
+export const ACHIEVEMENT_CHECK_INTERVAL = 0.5;
+/** Достижения «Выполнить N заданий» и «Играть N минут» (сколько и названия — по порядку). */
+export const ACHIEVEMENT_GOALS = [
+  { count: 10, title: 'Вот! Уже прогресс!' },
+  { count: 25, title: 'Развиваемся!' },
+  { count: 50, title: 'Индустриальная новость' },
+  { count: 100, title: 'Индустриальная сенсация' },
+];
+export const ACHIEVEMENT_PLAY_TIME = [
+  { minutes: 10, title: 'На перемене' },
+  { minutes: 30, title: 'Чутка залип' },
+  { minutes: 60, title: 'Больше, чем стоило бы' },
+];
 export const SAVE_VERSION = 1;
 /** Автосохранение, сек. */
 export const AUTOSAVE_INTERVAL = 10;
@@ -442,7 +466,7 @@ export const JAM_WARNING_TIME = 4;
 export const PHASE2_LEVEL = 6;
 /** Во сколько раз в фазе 2 ускоряется всё: здания (включая буры) и конвейеры. */
 export const PHASE2_SPEED_MULT = 2;
-/** Во сколько раз дороже уровни в фазе 2: ускорение ×2 иначе слишком быстро разгоняет прогресс. */
+/** Во сколько раз дороже уровни в фазе 2 (1 — не дороже: кривая опыта и так растёт быстро, см. XP_GROWTH). */
 export const PHASE2_XP_COST_MULT = 1;
 
 // ---------------------------------------------------------------------------

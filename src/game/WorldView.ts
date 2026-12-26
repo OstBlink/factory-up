@@ -16,6 +16,12 @@ import { TERRAIN_FREE, forEachMovingItem } from './sim/World';
 import type { World } from './sim/World';
 import { textStyle } from './ui/widgets';
 
+/**
+ * На сколько пикселей земля снесённого препятствия заходит на соседние клетки. Не больше 2:
+ * месторождения нарисованы с отступом 2 px от края клетки, их запас не задевает.
+ */
+const CLEARED_MARGIN = 2;
+
 /** Слои отрисовки (depth). */
 export const DEPTH = {
   terrain: 0,
@@ -134,20 +140,26 @@ export class WorldView {
 
   /**
    * Снесённые препятствия: поверх нарисованного рельефа — обычная земля с сеткой.
+   * Земля заходит на CLEARED_MARGIN px за край препятствия: при уменьшенном или дробном зуме текстура рельефа
+   * сглаживается, и край скалы или воды «просачивается» на соседний пиксель — без запаса от него оставалась окантовка.
    * Клетки, где по-прежнему стоит другое (не снесённое) препятствие, не трогаем.
    */
   private drawCleared(): void {
     if (this.world.destroyedObstacles.size === this.clearedShown) return;
     this.clearedShown = this.world.destroyedObstacles.size;
     const g = this.cleared.clear();
+    const m = CLEARED_MARGIN;
     for (const index of this.world.destroyedObstacles) {
       const o = OBSTACLES[index];
-      for (let y = o.y; y < o.y + o.h; y++) {
-        for (let x = o.x; x < o.x + o.w; x++) {
+      // Область в пикселях: препятствие плюс запас; красим её по клеткам, пропуская стоящие препятствия.
+      const ax = o.x * CELL - m;
+      const ay = o.y * CELL - m;
+      const bx = (o.x + o.w) * CELL + m;
+      const by = (o.y + o.h) * CELL + m;
+      for (let y = o.y - 1; y <= o.y + o.h; y++) {
+        for (let x = o.x - 1; x <= o.x + o.w; x++) {
           if (!this.world.inBounds(x, y) || this.world.terrainAt(x, y) !== TERRAIN_FREE) continue;
-          g.fillStyle(COLORS.mapBg, 1).fillRect(x * CELL, y * CELL, CELL, CELL);
-          g.fillStyle(COLORS.grid, 1).fillRect(x * CELL, y * CELL, 1, CELL).fillRect(x * CELL, y * CELL, CELL, 1);
-          g.fillRect((x + 1) * CELL, y * CELL, 1, CELL).fillRect(x * CELL, (y + 1) * CELL, CELL, 1);
+          paintGround(g, Math.max(ax, x * CELL), Math.max(ay, y * CELL), Math.min(bx, (x + 1) * CELL), Math.min(by, (y + 1) * CELL));
         }
       }
     }
@@ -477,4 +489,16 @@ export function createPortArrows(
     const img = scene.add.image(ax, ay, isOut ? 'port_out' : 'port_in').setAngle(flow * 90).setDepth(depth);
     return { img, baseX: ax, baseY: ay, flow };
   });
+}
+
+/**
+ * Обычная земля с сеткой в прямоугольнике [x0, x1) × [y0, y1) (пиксели карты):
+ * фон и линии сетки там, где они проходят у рельефа (на каждой границе клеток, толщиной 1 px).
+ */
+function paintGround(g: Phaser.GameObjects.Graphics, x0: number, y0: number, x1: number, y1: number): void {
+  if (x1 <= x0 || y1 <= y0) return;
+  g.fillStyle(COLORS.mapBg, 1).fillRect(x0, y0, x1 - x0, y1 - y0);
+  g.fillStyle(COLORS.grid, 1);
+  for (let gx = Math.ceil(x0 / CELL) * CELL; gx < x1; gx += CELL) g.fillRect(gx, y0, 1, y1 - y0);
+  for (let gy = Math.ceil(y0 / CELL) * CELL; gy < y1; gy += CELL) g.fillRect(x0, gy, x1 - x0, 1);
 }

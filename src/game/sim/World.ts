@@ -4,6 +4,7 @@
 import {
   BASE_SIZE, BASE_X, BASE_Y, BUILDINGS, DEPOSITS, DEPOSIT_SIZE, MAP_H, MAP_W, OBSTACLES, TICKS_PER_SECOND,
 } from '../balance';
+import { markAchievement, updateAchievements } from './Achievements';
 import { advanceLane, forEachItemIn, placeItems } from './Belts';
 import { recolorChain, removeChain } from './BeltChain';
 import { getRecipe, outputPorts, outsidePort, updateMachine } from './Buildings';
@@ -32,7 +33,7 @@ export class World {
   upgrades: Record<string, number> = {};
   /** Очки навыков: даются за уровни, тратятся в дереве навыков (кнопка «Улучшения»). */
   skillPoints = 0;
-  /** Открыто дерево навыков — пока оно открыто, игра идёт, но клавиши и клики по карте не работают. Не сохраняется. */
+  /** Открыто большое окно (дерево навыков или достижения) — игра идёт, но клавиши и клики по карте не работают. Не сохраняется. */
   upgradeMenuOpen = false;
   goal: Goal = firstGoal();
   /** Сколько заданий выполнено (второе задание фиксированное — для обучения). */
@@ -51,6 +52,12 @@ export class World {
   playTime = 0;
   /** Текущая фаза игры (1, затем 2 по достижении уровня — см. checkPhase). */
   phase = 1;
+  /** Флаги достижений этого мира: id → игровое время, когда условие выполнено (см. Achievements.ts). Сохраняются. */
+  readonly achieved = new Map<string, number>();
+  /** Когда снова проверять условия достижений (playTime). Не сохраняется. */
+  achievementCheckAt = 0;
+  /** «Археолог»: до этого момента (playTime) шанс найти артефакт не проверяется. Не сохраняется. */
+  artifactReadyAt = 0;
 
   // --- карта ---
   readonly terrain = new Uint8Array(MAP_W * MAP_H);
@@ -195,6 +202,7 @@ export class World {
     }
 
     updateJams(this);
+    updateAchievements(this);
 
     for (const e of this.order) {
       if (e.kind !== 'machine') placeItems(e);
@@ -264,6 +272,7 @@ export class World {
         inBuf: {}, outBuf: [], busy: false, progress: 0, nextOut: 0,
       };
       if (type === 'drill' && e.ore === 'iron_ore' && this.tutorial === TUTORIAL.drill) this.setTutorial(TUTORIAL.belt);
+      if (type === 'drill') markAchievement(this, 'firstDrill');
     } else if (type === 'merger') {
       e = { kind: 'merger', id, x, y, dir, slots: [[], [], [], []], items: [], next: 0 };
     } else if (type === 'splitter') {
@@ -285,11 +294,13 @@ export class World {
         for (const mi of cell.items) if (mi.from === dir) mi.from = opposite(dir);
         this.changed();
       }
+      this.markColor(color);
       return { ok: true, reason: '' };
     }
     const check = this.checkPlace('belt', x, y);
     if (!check.ok) return check;
     this.addEntity({ kind: 'belt', id: this.nextId++, x, y, dir, color, items: [] });
+    this.markColor(color);
     return check;
   }
 
@@ -299,7 +310,13 @@ export class World {
     if (cell === null || cell === 'base' || cell.kind !== 'belt' || cell.color === color) return false;
     cell.color = color;
     this.changed();
+    this.markColor(color);
     return true;
+  }
+
+  /** Достижение «цветная лента»: лента построена или перекрашена не в стандартный цвет. */
+  private markColor(color: number): void {
+    if (color !== 0) markAchievement(this, 'colorBelt');
   }
 
   /**

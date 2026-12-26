@@ -7,22 +7,30 @@
 //   game_start         {mode: new|continue, level, phase}          — началась попытка
 //   tutorial_step      {step, play_time_sec}                       — пройден шаг обучения
 //   building_placed    {building, level, play_time_sec}            — поставлено здание (не лента)
-//   level_up           {level, play_time_sec}                      — новый уровень
-//   upgrade_selected   {upgrade_id, level, phase, play_time_sec, auto} — выбрано улучшение (auto: true — автоулучшение)
+//   level_up           {level, points, play_time_sec}              — новый уровень (points — сколько дали очков навыков)
+//   skill_tree_opened  {level, skill_points}                       — открыто дерево навыков
+//   upgrade_selected   {upgrade_id, level, phase, play_time_sec, skill_points_left} — куплена секция улучшения
 //   goal_completed     {item, tier, amount, goal_sec, level, play_time_sec} — выполнено задание базы (goal_sec — сколько на него ушло)
 //   phase_changed      {phase, level, play_time_sec}               — началась новая фаза
 //   recipe_book_opened {level}                                     — открыт справочник рецептов
+//   obstacle_cleared   {obstacle, cost, level, play_time_sec}      — снесено препятствие (номер в OBSTACLES)
+//   currency_retired   {xp, level, play_time_sec}                  — снесены все препятствия, монеты стали опытом
+//   artifact_found     {xp, level, play_time_sec}                  — «Археолог» нашёл артефакт
+//   setting_changed    {setting: sound|quick_delete|quick_paint, value} — переключена настройка
+//   achievement_unlocked {achievement_id, earned, total, play_time_sec} — получено достижение (только локально, не в Метрику)
+//   perfectionist      {level, play_time_sec}                      — получены все достижения (100%)
 //   restart            {level, phase, play_time_sec}               — рестарт из окна паузы
 //   session_hidden     {session_sec, ...состояние игры}            — вкладку скрыли, свернули или закрывают
 //   session_resumed    {away_sec}                                  — вернулись раньше SESSION_TIMEOUT_SEC: та же сессия
 //   session_end        {session_sec, reason: timeout}              — вернулись позже: старая сессия закрывается, начинается новая
 //
 // Состояние игры в session_hidden (только если идёт игра, а не меню; его задаёт GameScene через setGameContext):
-//   play_time_sec, level, phase, tutorial, goal_item, goal_delivered, goal_amount, goal_sec
+//   play_time_sec, play_time_bucket («0–1», «1–3», «3–5», «5–10», «10–20», «20+» минут), level, phase, tutorial,
+//   goal_item, goal_delivered, goal_amount, goal_sec
 //
 // Какие вопросы закрывает схема:
 //   сколько человек начали игру        — число разных player_id с game_start (mode: new);
-//   на какой минуте выходят            — play_time_sec в последнем session_hidden сессии;
+//   на какой минуте выходят            — play_time_bucket (и play_time_sec) в последнем session_hidden сессии;
 //   какой майлстоун достигли           — level / phase / tutorial там же;
 //   на каком задании дольше всего      — goal_sec в goal_completed и (для брошенного задания) в session_hidden;
 //   продолжают ли после первого выхода — есть ли у player_id session_start с session_number ≥ 2.
@@ -36,9 +44,26 @@
 import { hasSave } from './sim/Save';
 
 /** Версия сборки: правила баланса меняются, и данные разных версий нельзя смешивать. */
-export const GAME_VERSION = '1.1.0';
+export const GAME_VERSION = '1.2.0';
 /** Сколько секунд вкладка может быть скрыта, чтобы возвращение считалось той же сессией. */
 export const SESSION_TIMEOUT_SEC = 30 * 60;
+/**
+ * Корзины игрового времени для play_time_bucket, в минутах: верхние границы корзин.
+ * Метрика показывает числовой параметр как среднее, а по корзинам видно, сколько человек ушли на каждой минуте.
+ */
+const PLAY_TIME_BUCKETS_MIN = [1, 3, 5, 10, 20];
+
+/** Корзина игрового времени: «0–1», «1–3», … «20+» (минуты). */
+export function playTimeBucket(playTimeSec: number): string {
+  const minutes = playTimeSec / 60;
+  let lower = 0;
+  for (const upper of PLAY_TIME_BUCKETS_MIN) {
+    if (minutes < upper) return `${lower}–${upper}`;
+    lower = upper;
+  }
+  return `${lower}+`;
+}
+
 /** Сколько последних событий держать в памяти. */
 const MAX_RECENT = 50;
 const PLAYER_ID_KEY = 'factory-player-id';
@@ -54,6 +79,7 @@ const METRIKA_ID = 114791789;
 const METRIKA_GOALS: ReadonlySet<string> = new Set([
   'session_start', 'game_start', 'tutorial_step', 'building_placed', 'level_up', 'upgrade_selected', 'goal_completed',
   'phase_changed', 'recipe_book_opened', 'restart', 'session_hidden', 'session_resumed', 'session_end',
+  'skill_tree_opened', 'obstacle_cleared', 'currency_retired', 'artifact_found', 'setting_changed', 'perfectionist',
 ]);
 
 declare global {

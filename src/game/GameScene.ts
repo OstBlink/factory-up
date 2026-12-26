@@ -4,9 +4,10 @@
 import Phaser from 'phaser';
 import {
   AUTOSAVE_INTERVAL, BASE_SIZE, BASE_X, BASE_Y, BUILDINGS, CAMERA_EDGE_MARGIN, CAMERA_MAX_ZOOM, CAMERA_PAN_SPEED, CAMERA_ZOOM_STEP,
-  CELL, COLORS, DEPOSITS, DEPOSIT_SIZE, ITEMS, MAP_H, MAP_W, TICKS_PER_SECOND, TUTORIAL_CONTROLS_TIME, TUTORIAL_DEPOSIT,
+  CELL, COLORS, DEPOSITS, DEPOSIT_SIZE, ITEMS, MAP_H, MAP_W, REMOTE_CURSOR_EDGE, TICKS_PER_SECOND, TUTORIAL_CONTROLS_TIME, TUTORIAL_DEPOSIT,
   TUTORIAL_LAST_HINT_TIME,
 } from './balance';
+import { ALL_ACHIEVEMENTS_ID, achievements, earnedAchievements, recordAchievement, replayAchievements } from './sim/Achievements';
 import { checkMap } from './sim/MapCheck';
 import { clearSave, loadGame, saveGame } from './sim/Save';
 import type { CameraState } from './sim/Save';
@@ -20,9 +21,11 @@ import { checkPlaceOverBelts, overBeltPlacement } from './sim/OverBelts';
 import { isMachineType, opposite, turnRight } from './sim/types';
 import type { Belt, BuildingType, Dir, GameEvent, Machine, PlaceCheck } from './sim/types';
 import { World } from './sim/World';
+import { REMOTE, onRemoteKey } from './Remote';
+import type { RemoteKey } from './Remote';
 import { isQuickDeleteOn, isQuickPaintOn } from './Settings';
 import { Sound } from './Sound';
-import { setGameContext, track } from './Telemetry';
+import { playTimeBucket, setGameContext, track } from './Telemetry';
 import type { TelemetryParams } from './Telemetry';
 import type { UIScene } from './UIScene';
 import { formatNumber } from './ui/widgets';
@@ -81,6 +84,8 @@ export class GameScene extends Phaser.Scene {
   private acc = 0;
   private xpPopup = 0;
   private xpPopupTimer = 0;
+  /** Новые достижения, которые HUD ещё не показал (HUD мог ещё не запуститься). */
+  private pendingAchievements: string[] = [];
 
   // --- камера: центр в мировых пикселях и зум ---
   private camX = 0;
@@ -94,6 +99,13 @@ export class GameScene extends Phaser.Scene {
   private drag: Drag | null = null;
   private startData: { load: boolean } = { load: false };
   private savedCamera: CameraState | null = null;
+
+  // --- пульт (REMOTE): курсор-клетка вместо мыши; стрелки управляют либо картой, либо кнопками HUD ---
+  private cursorX = 0;
+  private cursorY = 0;
+  /** Фокус пульта на кнопках HUD (true) или на карте (false). Пока открыто окно HUD — всегда на кнопках. */
+  private hudZone = false;
+  private remoteCursor: Phaser.GameObjects.Rectangle | null = null;
 
   // --- подсветка и «призраки» ---
   private hoverRect!: Phaser.GameObjects.Rectangle;
@@ -119,6 +131,7 @@ export class GameScene extends Phaser.Scene {
     this.drillAutoDir = true;
     this.acc = 0;
     this.xpPopup = 0;
+    this.pendingAchievements = [];
     this.drag = null;
     this.ghost = null;
     this.ghostKey = '';
@@ -128,6 +141,8 @@ export class GameScene extends Phaser.Scene {
     this.route = [];
     this.hoverX = -1;
     this.hoverY = -1;
+    this.hudZone = false;
+    this.remoteCursor = null;
   }
 
   create(): void {
@@ -135,6 +150,8 @@ export class GameScene extends Phaser.Scene {
     const loaded = this.startData.load ? loadGame() : null;
     this.world = loaded ? loaded.world : new World();
     this.savedCamera = loaded ? loaded.camera : null;
+    // Флаги достижений из сохранения проверяются заново: то, чего нет в хранилище (например, после сброса), будет получено.
+    if (loaded) replayAchievements(this.world);
 
     // Dev-проверка карты из balance.ts (на пустом мире, без построек игрока).
     if (import.meta.env.DEV) {
@@ -147,6 +164,7 @@ export class GameScene extends Phaser.Scene {
 
     this.setupCamera();
     this.setupInput();
+    if (REMOTE) this.setupRemote();
 
     this.scene.launch('UIScene');
     this.scene.bringToTop('UIScene');
@@ -169,6 +187,7 @@ export class GameScene extends Phaser.Scene {
     const w = this.world;
     return {
       play_time_sec: Math.round(w.playTime),
+      play_time_bucket: playTimeBucket(w.playTime),
       level: w.level,
       phase: w.phase,
       tutorial: w.tutorial,
@@ -214,10 +233,16 @@ export class GameScene extends Phaser.Scene {
       if (ev.type === 'levelUp' || ev.type === 'phase') Sound.levelUp();
       if (ev.type === 'unlock') this.time.delayedCall(300, () => Sound.unlock());
       if (ev.type === 'tutorial') this.scheduleTutorialStep(ev.step);
+      if (ev.type === 'achievement') this.onAchievement(ev.id, ev.sec);
       this.trackSimEvent(ev);
       this.events.emit('sim', ev);
     }
     this.world.events.length = 0;
+    const ui = this.ui();
+    if (ui && this.pendingAchievements.length > 0) {
+      ui.showAchievements(this.pendingAchievements);
+      this.pendingAchievements = [];
+    }
 
     // Опыт за отдельные предметы копим и показываем одним «+N» раз в ~0.4 сек.
     this.xpPopupTimer += delta;
@@ -228,11 +253,26 @@ export class GameScene extends Phaser.Scene {
     }
   }
 
+  /** Условие достижения выполнено в мире: записываем в хранилище, новые — в HUD и телеметрию. */
+  private onAchievement(id: string, sec: number): void {
+    const fresh = recordAchievement(this.world, id, sec);
+    if (fresh.length === 0) return;
+    const earned = earnedAchievements().size;
+    const total = achievements().length;
+    const play_time_sec = Math.round(this.world.playTime);
+    for (const aid of fresh) track('achievement_unlocked', { achievement_id: aid, earned, total, play_time_sec });
+    if (fresh.includes(ALL_ACHIEVEMENTS_ID)) track('perfectionist', { level: this.world.level, play_time_sec });
+    this.pendingAchievements.push(...fresh);
+  }
+
   /** Важные события мира — в телеметрию (состояние снимается сразу, в том же кадре). */
   private trackSimEvent(ev: GameEvent): void {
     const w = this.world;
     const play_time_sec = Math.round(w.playTime);
-    if (ev.type === 'levelUp') track('level_up', { level: ev.level, play_time_sec });
+    if (ev.type === 'levelUp') track('level_up', { level: ev.level, points: ev.points, play_time_sec });
+    if (ev.type === 'obstacleCleared') track('obstacle_cleared', { obstacle: ev.index, cost: ev.cost, level: w.level, play_time_sec });
+    if (ev.type === 'currencyRetired') track('currency_retired', { xp: ev.xp, level: w.level, play_time_sec });
+    if (ev.type === 'artifact') track('artifact_found', { xp: ev.xp, level: w.level, play_time_sec });
     if (ev.type === 'phase') track('phase_changed', { phase: ev.phase, level: ev.level, play_time_sec });
     if (ev.type === 'tutorial') track('tutorial_step', { step: ev.step, play_time_sec });
     if (ev.type === 'goalDone') {
@@ -286,10 +326,12 @@ export class GameScene extends Phaser.Scene {
     const k = this.keys;
     let dx = 0;
     let dy = 0;
-    if (k.left.isDown || k.a.isDown) dx -= 1;
-    if (k.right.isDown || k.d.isDown) dx += 1;
-    if (k.up.isDown || k.w.isDown) dy -= 1;
-    if (k.down.isDown || k.s.isDown) dy += 1;
+    // С пультом стрелки двигают курсор, а камера едет за ним сама (WASD остаются).
+    const arrows = !REMOTE;
+    if ((arrows && k.left.isDown) || k.a.isDown) dx -= 1;
+    if ((arrows && k.right.isDown) || k.d.isDown) dx += 1;
+    if ((arrows && k.up.isDown) || k.w.isDown) dy -= 1;
+    if ((arrows && k.down.isDown) || k.s.isDown) dy += 1;
     if (dx === 0 && dy === 0) return;
     const step = (CAMERA_PAN_SPEED * delta) / 1000 / this.zoom;
     this.camX += dx * step;
@@ -394,12 +436,14 @@ export class GameScene extends Phaser.Scene {
     key('B', () => this.ui()?.toggleBuildMenu());
     key('TAB', () => this.ui()?.toggleBuildMenu());
     key('P', () => this.openPause());
-    kb.on('keydown-ESC', () => {
-      // Esc по очереди: закрыть окно → выйти из режима → пауза.
-      if (this.ui()?.closePanels()) return;
-      if (this.mode !== 'normal') this.setMode('normal');
-      else this.openPause();
-    });
+    // Esc по очереди: закрыть окно → выйти из режима → пауза. С пультом Esc — это «Назад» (см. remoteBack).
+    if (!REMOTE) {
+      kb.on('keydown-ESC', () => {
+        if (this.ui()?.closePanels()) return;
+        if (this.mode !== 'normal') this.setMode('normal');
+        else this.openPause();
+      });
+    }
     // Клавиши, отпущенные во время паузы, сцена не заметила — сбрасываем их, чтобы камера не «ехала» сама.
     const resetKeys = () => kb.resetKeys();
     this.events.on('resume', resetKeys);
@@ -414,6 +458,117 @@ export class GameScene extends Phaser.Scene {
     });
   }
 
+  // ---------------------------------------------------------------------------
+  // Пульт: курсор на карте, «ОК» и «Назад»
+  // ---------------------------------------------------------------------------
+
+  private setupRemote(): void {
+    // Курсор начинает в центре экрана (там база при новой игре).
+    const start = this.pointerCell({ x: this.cameras.main.width / 2, y: this.cameras.main.height / 2 });
+    this.cursorX = Phaser.Math.Clamp(start.x, 0, MAP_W - 1);
+    this.cursorY = Phaser.Math.Clamp(start.y, 0, MAP_H - 1);
+    this.remoteCursor = this.add.rectangle(0, 0, CELL, CELL).setOrigin(0, 0)
+      .setStrokeStyle(3, COLORS.accent, 1).setDepth(DEPTH.hover);
+    this.hudZone = true; // игра начинается с кнопки «Постройки»
+    const off = onRemoteKey((key) => this.onRemoteKey(key));
+    this.events.once('shutdown', off);
+  }
+
+  private onRemoteKey(key: RemoteKey): void {
+    const ui = this.ui();
+    if (!ui) return;
+    if (key === 'back') {
+      this.remoteBack(ui);
+      return;
+    }
+    if (this.remoteOnHud(ui)) {
+      ui.focus?.handle(key);
+      // В режиме стройки нажали кнопку HUD («Поворот», цвет) и окно не открылось — курсор снова на карте.
+      if (key === 'ok' && this.mode !== 'normal' && !ui.hasOpenPanel()) this.hudZone = false;
+      return;
+    }
+    if (key === 'ok') this.remoteOk();
+    else this.moveCursor(key);
+  }
+
+  /** Стрелки и «ОК» сейчас у кнопок HUD: так выбрал игрок или открыто окно (дерево навыков, меню построек…). */
+  private remoteOnHud(ui: UIScene): boolean {
+    return this.hudZone || this.world.upgradeMenuOpen || ui.hasOpenPanel();
+  }
+
+  /**
+   * «Назад»: закрыть окно → отменить начатую ленту → с карты перейти на кнопки HUD;
+   * на кнопках HUD — выйти из режима (если он был) и вернуться на карту. Пауза — кнопкой «Пауза» в HUD.
+   */
+  private remoteBack(ui: UIScene): void {
+    if (ui.closePanels()) return;
+    if (this.drag) {
+      this.drag = null;
+      return;
+    }
+    if (!this.hudZone) {
+      this.hudZone = true;
+      return;
+    }
+    if (this.mode !== 'normal') this.setMode('normal');
+    this.hudZone = false;
+  }
+
+  /** «ОК» на карте — как клик: поставить здание, начать или закончить ленту, удалить, выбрать здание. */
+  private remoteOk(): void {
+    const pointer = this.remotePointer();
+    if (this.drag?.kind === 'belt') {
+      this.onPointerUp(pointer);
+      return;
+    }
+    this.onPointerDown(pointer);
+    if (this.drag?.kind === 'delete') this.drag = null; // с пульта удаляем по одной клетке
+  }
+
+  private moveCursor(dir: 'up' | 'down' | 'left' | 'right'): void {
+    const [dx, dy] = { up: [0, -1], down: [0, 1], left: [-1, 0], right: [1, 0] }[dir];
+    this.cursorX = Phaser.Math.Clamp(this.cursorX + dx, 0, MAP_W - 1);
+    this.cursorY = Phaser.Math.Clamp(this.cursorY + dy, 0, MAP_H - 1);
+    this.followCursor();
+  }
+
+  /** Камера едет за курсором, когда он подходит к краю экрана ближе REMOTE_CURSOR_EDGE. */
+  private followCursor(): void {
+    const cam = this.cameras.main;
+    const c = this.cellToScreen(this.cursorX, this.cursorY);
+    const mx = cam.width * REMOTE_CURSOR_EDGE;
+    const my = cam.height * REMOTE_CURSOR_EDGE;
+    const shift = (pos: number, size: number, screen: number, margin: number) =>
+      pos < margin ? pos - margin : pos + size > screen - margin ? pos + size - (screen - margin) : 0;
+    this.camX += shift(c.x, c.size, cam.width, mx) / this.zoom;
+    this.camY += shift(c.y, c.size, cam.height, my) / this.zoom;
+    this.applyCamera();
+  }
+
+  /** Курсор пульта как указатель мыши с зажатой левой кнопкой: в центре клетки курсора. */
+  private remotePointer(): Phaser.Input.Pointer {
+    const c = this.cellToScreen(this.cursorX, this.cursorY);
+    return {
+      x: c.x + c.size / 2, y: c.y + c.size / 2, leftButtonDown: () => true, rightButtonDown: () => false,
+    } as unknown as Phaser.Input.Pointer;
+  }
+
+  /** Каждый кадр: фокус HUD включён, только когда пульт не на карте; рамка-курсор видна, только когда на карте. Возвращает «пульт на HUD». */
+  private updateRemoteZone(): boolean {
+    const ui = this.ui();
+    const onHud = ui ? this.remoteOnHud(ui) : false;
+    ui?.focus?.setEnabled(onHud);
+    this.remoteCursor?.setPosition(this.cursorX * CELL, this.cursorY * CELL).setVisible(!onHud);
+    return onHud;
+  }
+
+  /** Кнопки «＋» и «－» в HUD (режим пульта): зум относительно центра экрана. */
+  zoomBy(factor: number): void {
+    const cam = this.cameras.main;
+    this.zoomAt(cam.width / 2, cam.height / 2, factor);
+    this.followCursor(); // курсор не должен уйти за край экрана
+  }
+
   /** HUD-сцена (null, пока она ещё не запущена). */
   private ui(): UIScene | null {
     return this.scene.isActive('UIScene') ? (this.scene.get('UIScene') as UIScene) : null;
@@ -426,6 +581,7 @@ export class GameScene extends Phaser.Scene {
     this.buildType = mode === 'build' ? type : null;
     if (mode === 'build' && type === 'drill') this.drillAutoDir = true;
     this.drag = null;
+    if (mode !== 'normal') this.hudZone = false; // с пульта: выбрали режим — дальше курсор на карте
     // Пока игрок строит или тянет ленту, стрелки входов и выходов «качаются» — их легко заметить.
     this.view.setPortHighlight(mode === 'build' || mode === 'belt');
     this.events.emit('mode', this.mode, this.buildType);
@@ -448,6 +604,10 @@ export class GameScene extends Phaser.Scene {
   private onPointerDown(pointer: Phaser.Input.Pointer): void {
     if (this.world.upgradeMenuOpen) return; // под деревом навыков карта не управляется
     const cell = this.pointerCell(pointer);
+    // Клетка под курсором обновляется раз в кадр; клик мог прийти раньше (касание экрана, быстрый клик
+    // сразу после движения мыши) — тогда постройка встала бы туда, где курсор был в прошлом кадре.
+    this.hoverX = cell.x;
+    this.hoverY = cell.y;
     // ПКМ — перетаскивание камеры (колесо — только зум).
     if (pointer.rightButtonDown()) {
       this.drag = {
@@ -504,7 +664,7 @@ export class GameScene extends Phaser.Scene {
 
   /** Каждый кадр: клетка под курсором, протяжка, призраки. */
   private updatePointer(): void {
-    const pointer = this.input.activePointer;
+    const pointer = REMOTE ? this.remotePointer() : this.input.activePointer;
     const cell = this.pointerCell(pointer);
     this.hoverX = cell.x;
     this.hoverY = cell.y;
@@ -527,7 +687,7 @@ export class GameScene extends Phaser.Scene {
       this.drag.lastY = cell.y;
     }
 
-    const overUi = this.ui()?.isPointerOverUI(pointer) ?? false;
+    const overUi = REMOTE ? this.updateRemoteZone() : this.ui()?.isPointerOverUI(pointer) ?? false;
     this.updateGhost(overUi);
     this.updateDemolishHint(pointer, overUi);
   }
@@ -540,7 +700,7 @@ export class GameScene extends Phaser.Scene {
     if (index >= 0 && !overUi && !this.drag && (this.mode === 'normal' || this.mode === 'delete')) {
       const cost = this.world.demolishCost(index);
       affordable = this.world.money >= cost;
-      text = affordable ? `Снести за ${cost} монет — клик` : `Снос: ${cost} монет (есть ${this.world.money})`;
+      text = affordable ? `Снести за ${cost} монет — ${REMOTE ? 'ОК' : 'клик'}` : `Снос: ${cost} монет (есть ${this.world.money})`;
     }
     this.ui()?.setCursorHint(text, pointer.x, pointer.y, affordable);
   }

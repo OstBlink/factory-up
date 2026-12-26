@@ -2,6 +2,7 @@
 
 import Phaser from 'phaser';
 import { COLORS, FONT } from '../balance';
+import { FOCUS_ADJUST } from './FocusNav';
 
 export function textStyle(size: number, color: string = COLORS.text, bold = false): Phaser.Types.GameObjects.Text.TextStyle {
   return {
@@ -17,6 +18,17 @@ export function textStyle(size: number, color: string = COLORS.text, bold = fals
 export function formatNumber(v: number): string {
   if (v < 10) return String(Math.round(v * 10) / 10);
   return String(Math.round(v));
+}
+
+/** Время в виде мм:сс (или ч:мм:сс после часа игры). */
+export function formatTime(seconds: number): string {
+  const total = Math.floor(seconds);
+  const h = Math.floor(total / 3600);
+  const m = Math.floor((total % 3600) / 60);
+  const sec = total % 60;
+  const mm = String(m).padStart(2, '0');
+  const ss = String(sec).padStart(2, '0');
+  return h > 0 ? `${h}:${mm}:${ss}` : `${mm}:${ss}`;
 }
 
 /** Панель: скруглённый прямоугольник с рамкой. Интерактивна, чтобы клик не «проваливался» на карту. */
@@ -61,6 +73,8 @@ export function popOut(scene: Phaser.Scene, target: Phaser.GameObjects.Container
 const SLIDER_TRACK_H = 8;
 const SLIDER_KNOB_R = 9;
 const SLIDER_HIT_H = 26;
+/** Шаг ползунка стрелками пульта. */
+const SLIDER_KEY_STEP = 0.1;
 
 /**
  * Ползунок значения от 0 до 1. Координаты — левый край полосы по центру по высоте.
@@ -78,7 +92,9 @@ export function makeSlider(
     .setOrigin(0, 0.5).setInteractive({ useHandCursor: true });
   const container = scene.add.container(0, 0, [track, fill, knob, hit]);
 
+  let current = value;
   const show = (v: number) => {
+    current = v;
     fill.setVisible(v > 0).setSize(Math.max(SLIDER_TRACK_H, w * v), SLIDER_TRACK_H);
     knob.setX(w * v);
   };
@@ -100,6 +116,13 @@ export function makeSlider(
     if (!pointer.leftButtonDown()) return;
     dragging = true;
     setFrom(pointer);
+  });
+  // Пульт: стрелки влево/вправо двигают ручку (см. FocusNav).
+  hit.setData(FOCUS_ADJUST, (step: number) => {
+    const v = Phaser.Math.Clamp(Math.round(current / SLIDER_KEY_STEP + step) * SLIDER_KEY_STEP, 0, 1);
+    show(v);
+    onChange(v);
+    onRelease?.();
   });
   scene.input.on('pointermove', move);
   scene.input.on('pointerup', up);

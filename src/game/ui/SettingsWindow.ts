@@ -4,6 +4,7 @@
 import Phaser from 'phaser';
 import { COLORS } from '../balance';
 import { getVolume, isSoundOn, setVolume, Sound, toggleSound } from '../Sound';
+import { track } from '../Telemetry';
 import { CONTROLS, CONTROLS_ROW_H, addControlsList } from './ControlsList';
 import { makeButton, makePanel, makeSlider, textStyle } from './widgets';
 import type { Button } from './widgets';
@@ -36,6 +37,7 @@ export function addSettingsWindow(
 
   const sound = makeButton(scene, isSoundOn() ? 'Звук: вкл' : 'Звук: выкл', bw, BUTTON_H, () => {
     toggleSound();
+    track('setting_changed', { setting: 'sound', value: isSoundOn() });
     Sound.click();
     actions.refresh();
   }, 16);

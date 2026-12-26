@@ -4,6 +4,7 @@ import {
   BUFFER_MAX, BUILDINGS, DRILL_BASE_OUTPUT, DRILL_CYCLE_TIME, PORT_LAYOUT, RECIPES, STABILIZED_CYCLE_TIME, TICKS_PER_SECOND,
 } from '../balance';
 import type { Recipe } from '../balance';
+import { markAchievement } from './Achievements';
 import { canEnter, entryRoom, insertItem, makeItem, stepLength } from './Belts';
 import { hasLegendary, outputBonus, rollArtifact, speedMultiplier } from './Progression';
 import { DX, DY, opposite, turnLeft, turnRight } from './types';
@@ -165,6 +166,7 @@ function finishCycle(world: World, m: Machine): void {
     count = r ? r.outCount : 0;
   }
   if (item === null) return;
+  if (m.type !== 'drill') markAchievement(world, `craft:${item}`);
   count += outputBonus(world, m.type);
   for (let i = 0; i < count; i++) m.outBuf.push(item);
 }

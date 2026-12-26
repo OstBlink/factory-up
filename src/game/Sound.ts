@@ -83,4 +83,9 @@ export const Sound = {
   goal: () => [523, 659, 784].forEach((f, i) => tone(f, 0.18, 'triangle', 0.08, i * 0.08)),
   levelUp: () => [392, 523, 659, 784, 1046].forEach((f, i) => tone(f, 0.22, 'triangle', 0.08, i * 0.07)),
   unlock: () => [659, 880].forEach((f, i) => tone(f, 0.2, 'sine', 0.08, i * 0.1)),
+  /** Достижение: короткая восходящая «фанфара» и звонкий аккорд в конце. */
+  achievement: () => {
+    [587, 784, 988].forEach((f, i) => tone(f, 0.14, 'triangle', 0.07, i * 0.09));
+    [1175, 1480, 1760].forEach((f) => tone(f, 0.5, 'sine', 0.04, 0.3));
+  },
 };

@@ -38,6 +38,8 @@ interface SaveData {
   goalsDone?: number;
   /** Версия шагов обучения: в версии 1 шаг 3 означал «обучение пройдено». */
   tutorialRev?: number;
+  /** Флаги достижений мира: id → игровое время выполнения. */
+  achieved?: Record<string, number>;
 }
 
 /** Текущая версия шагов обучения (см. Tutorial.ts). */
@@ -64,6 +66,7 @@ export function saveGame(world: World, camera: CameraState | null): void {
     skillPoints: world.skillPoints,
     goalsDone: world.goalsDone,
     tutorialRev: TUTORIAL_REV,
+    achieved: Object.fromEntries(world.achieved),
   };
   try {
     localStorage.setItem(SAVE_KEY, JSON.stringify(data));
@@ -93,9 +96,10 @@ export function loadGame(): { world: World; camera: CameraState | null } | null 
     world.tutorial = data.tutorial ?? 0;
     const oldTutorial = (data.tutorialRev ?? 1) < TUTORIAL_REV;
     if (oldTutorial && world.tutorial >= 3) world.tutorial = TUTORIAL.done;
-    // В старых сохранениях счётчика заданий нет. Обучение пройдено — обучающее задание давно позади;
+    // В старых сохранениях счётчика заданий нет. Обучение пройдено — обучающее задание (второе) позади;
     // не пройдено — игрок ещё в начале, и второе задание должно быть обучающим (слитки).
-    world.goalsDone = data.goalsDone ?? (world.tutorial === TUTORIAL.done ? 99 : 0);
+    // Настоящее число неизвестно, поэтому берём минимум — иначе выдались бы достижения за 10, 25, 50 заданий.
+    world.goalsDone = data.goalsDone ?? (world.tutorial === TUTORIAL.done ? 2 : 0);
     world.playTime = data.playTime ?? 0;
     world.phase = data.phase ?? 1;
     world.nextId = data.nextId;
@@ -106,6 +110,7 @@ export function loadGame(): { world: World; camera: CameraState | null } | null 
     for (const item of data.knownItems ?? []) world.knownItems.add(item);
     learnGoalItem(world, world.goal.item);
     for (const index of data.destroyedObstacles ?? []) world.clearObstacle(index);
+    for (const [id, sec] of Object.entries(data.achieved ?? {})) world.achieved.set(id, sec);
     for (const e of data.entities) world.addEntity(upgradeEntity(e));
     return { world, camera: data.camera ?? null };
   } catch (err) {
